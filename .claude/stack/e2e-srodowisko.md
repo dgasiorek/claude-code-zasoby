@@ -1,23 +1,29 @@
-# Środowisko E2E — stack web (Vite + agent-browser)
+# Środowisko E2E — stack vue-spring (Vite + Spring Boot + agent-browser)
 
-Slot stackowy (rejestr: `stacks/sloty.json`). Rdzeń odsyła tu po to, jak stack stawia aplikację do E2E i czym tester
-ją prowadzi. Mechanika wspólna (`.env.e2e`, dedykowany projekt Supabase e2e, `supabase db push` migracji i seedów,
-konto `E2E_TEST_EMAIL`, polecenia `node .claude/scripts/e2e/e2e.mjs start|restart|manual`) jest w rdzeniu.
+Slot stackowy (rejestr: `stacks/sloty.json` w repo szablonu). Rdzeń odsyła tu po to, jak stack stawia aplikację do E2E
+i czym tester ją prowadzi. Plik nakłada `tools/apply-stack.sh --stack vue-spring`.
+
+## Stan na tym stacku
+
+Autonomiczne E2E rdzenia zakłada bazę w dedykowanym projekcie Supabase e2e (klucze bazy w `.env.e2e`, `supabase db push`
+migracji i seedów, konto `E2E_TEST_EMAIL` w Supabase Auth). Stack vue-spring ma bazę Postgres za Spring Boot (Flyway)
+i uwierzytelnienie JWT, więc bootstrap autopilota z planem `[E2E]` zatrzyma się na kluczach bazy e2e. Dopóki projekt nie
+ma środowiska e2e dla tego stacku, scenariusze idą ścieżką z `.claude/stack/plan-e2e.md`, sekcja „Linia scenariusza”.
 
 ## Start aplikacji
 
-- Serwer: Vite w trybie `--mode e2e`. Domyślny `E2E_START` = `<pm> run dev -- --mode e2e --port <port> --strictPort`.
-- Adres: `E2E_URL`, domyślnie `http://localhost:5174` — obok domyślnego 5173 dev servera Vite, żeby zwykły `pnpm dev`
-  nie został wzięty za serwer aplikacji. Port z `--port` w `E2E_START` musi być portem `E2E_URL`.
-- Aplikacja z osobnym serwerem API: `E2E_START` uruchamia oba procesy (wzór w `.claude/templates/e2e-env/README.md`,
-  sekcja „Aplikacja z osobnym serwerem API”).
+- Dwa procesy: backend Spring Boot z profilem e2e (`mvn -f <moduł>/ spring-boot:run -Dspring-boot.run.profiles=e2e`)
+  i Vite w trybie `--mode e2e` z proxy `/api` na backend. `E2E_START` uruchamia oba (wzór w
+  `.claude/templates/e2e-env/README.md`, sekcja „Aplikacja z osobnym serwerem API”).
+- Adres: `E2E_URL`, domyślnie `http://localhost:5174` — obok domyślnego 5173 dev servera Vite.
+- Baza e2e: osobna baza Postgres (Testcontainers albo kontener lokalny), nigdy baza dev; schemat zakłada Flyway przy
+  starcie backendu z profilem e2e.
 
 ## Sonda zdrowia
 
-- `E2E_HEALTH` (domyślnie `E2E_URL`): odpowiedź < 500 = działa.
-- `E2E_HEALTH_TRESC`: tekst wymagany w odpowiedzi sondy. Sam Vite odpowiada 200 na każdej ścieżce (fallback SPA,
-  `index.html`), więc projekt z serwerem API sprawdza trasę zdrowia serwera z treścią — inaczej start bez serwera
-  przechodzi sondę, a zapisy przez `/api` dostają 404. Ścieżka sondy na porcie Vite musi być w trasach proxy Vite.
+- `E2E_HEALTH`: trasa zdrowia backendu przez proxy Vite (np. `<E2E_URL>/api/actuator/health`, gdy serwis ma Actuator
+  pod prefiksem proxy), `E2E_HEALTH_TRESC`: `UP`. Sam Vite odpowiada 200 na każdej ścieżce (fallback SPA), więc sonda bez
+  treści przechodzi także bez backendu. Ścieżka sondy musi być w trasach proxy `vite.config`.
 
 ## Narzędzie jazdy
 

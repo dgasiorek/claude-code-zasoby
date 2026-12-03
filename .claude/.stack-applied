@@ -1,0 +1,44 @@
+stack: vue-spring
+base: main dbcd5aa5429e62fe2d89da1be04c8db02db3d90f
+data: 2026-12-03
+cele:
+  replace .claude/agents/feature-builder-ui.md
+  replace .claude/agents/feature-builder-data.md
+  replace .claude/agents/feature-builder-fullstack.md
+  replace .claude/agents/feature-builder-ui-figma.md
+  replace .claude/agents/feature-builder-fullstack-figma.md
+  new .claude/rules/cn-conventions.md
+  new .claude/skills/observability-guidelines/SKILL.md
+  new .claude/skills/observability-guidelines/resources/backend-logging.md
+  new .claude/skills/observability-guidelines/resources/frontend-errors.md
+  new .claude/skills/security/resources/owasp-spring-vue.md
+  new .claude/skills/spring-boot-guidelines/SKILL.md
+  new .claude/skills/spring-boot-guidelines/resources/configuration.md
+  new .claude/skills/spring-boot-guidelines/resources/maven-build.md
+  new .claude/skills/spring-boot-guidelines/resources/persistence.md
+  new .claude/skills/spring-boot-guidelines/resources/rest-api.md
+  new .claude/skills/spring-boot-guidelines/resources/testing.md
+  new .claude/skills/vue-tailwind-guidelines/SKILL.md
+  new .claude/skills/vue-tailwind-guidelines/resources/component-patterns.md
+  new .claude/skills/vue-tailwind-guidelines/resources/composables.md
+  new .claude/skills/vue-tailwind-guidelines/resources/forms-validation.md
+  new .claude/skills/vue-tailwind-guidelines/resources/styling-guide.md
+  new .claude/skills/vue-tailwind-guidelines/resources/testing.md
+  replace .claude/skills/security/SKILL.md
+  replace .claude/skills/security/resources/protokol-audytu.md
+  replace .claude/stack/buildery.md
+  replace .claude/stack/walidacja.md
+  replace .claude/stack/e2e-srodowisko.md
+  replace .claude/stack/plan-e2e.md
+  replace .claude/stack/profil.json
+  replace .claude/rules/stack.md
+  replace .claude/skills/dev-plan/references/stack.md
+  replace .claude/skills/dev-prep/references/stack.md
+  replace .claude/skills/dev-compound/references/stack.md
+  replace .claude/skills/dev-docs-complete/references/stack.md
+  append .claude/rules/coding-rules.md
+  append .claude/skills/dev-plan/SKILL.md
+  delete .claude/skills/tailwind-react-guidelines/
+  delete .claude/skills/supabase-dev-guidelines/
+  delete .claude/skills/security/resources/owasp-react-supabase.md
+  delete .claude/skills/security/resources/auth-security-patterns.md

@@ -2,6 +2,10 @@
 paths:
   - "**/*.{ts,tsx,js,jsx,mjs,cjs}"
   - "**/*.sql"
+  - "**/*.vue"
+  - "**/*.java"
+  - "**/application*.yml"
+  - "**/pom.xml"
 ---
 
 # Reguły kodu
@@ -146,3 +150,10 @@ W projekcie z konfiguracją ESLint z szablonu te reguły sprawdza maszyna; bez n
 - Warstwy: trasa (strona albo ekran) → komponent → hook → serwis → klient bazy; komponent nie woła bazy bezpośrednio.
 - Kontrakty API (interfejsy, typy propsów) są stabilne — zmiana interfejsu to świadoma decyzja, nie skutek uboczny refaktoru.
 - Nową zależność między modułami sprawdzasz pod kątem nieodwracalnego couplingu.
+
+<!-- stack:vue-spring:start -->
+
+## Stack projektu (Vue 3 + Spring Boot)
+
+Sekcję dopisuje `tools/apply-stack.sh --stack vue-spring`. Mechanizmy i wyjątki tego stacku (Vue zamiast Reacta, Spring Boot i JPA zamiast Supabase i Hono, Maven, wiele repozytoriów) są w `.claude/rules/stack.md` w sekcjach o tych samych nazwach co tutaj; przy sprzeczności w kodzie aplikacji wygrywa tamten plik. Reguły tego pliku bez założenia Reacta, Supabase albo Hono obowiązują bez zmian — w plikach `.vue` tak jak w `.ts`, a w Javie te, które nie dotyczą składni TypeScriptu.
+<!-- stack:vue-spring:end -->

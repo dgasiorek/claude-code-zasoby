@@ -1,7 +1,8 @@
-# Buildery i warstwy — stack web (React + Vite + Supabase)
+# Buildery i warstwy — stack vue-spring (Vue 3 + Spring Boot)
 
-Slot stackowy (rejestr: `stacks/sloty.json`). Rdzeń odsyła tu po routing jednostek do builderów i ścieżki warstw.
-Nazwy ról (`feature-builder-ui`, `feature-builder-data`, `feature-builder-fullstack`) są wspólne dla wszystkich stacków.
+Slot stackowy (rejestr: `stacks/sloty.json` w repo szablonu). Rdzeń odsyła tu po routing jednostek do builderów i ścieżki
+warstw. Nazwy ról (`feature-builder-ui`, `feature-builder-data`, `feature-builder-fullstack`) są wspólne dla wszystkich
+stacków. Plik nakłada `tools/apply-stack.sh --stack vue-spring`.
 
 ## Tabela builderów
 
@@ -9,17 +10,23 @@ Nazwy ról (`feature-builder-ui`, `feature-builder-data`, `feature-builder-fulls
 
 | Pliki IU | Delegate to | Skills in play |
 |---|---|---|
-| tylko UI: `*.tsx` w `src/components/`, `src/features/<x>/components/`, `src/pages/`, `*.css` | `feature-builder-ui` | tailwind-react-guidelines, ux-ui-guidelines |
-| tylko dane: `src/lib/`, hooki danych, `src/services/`, `supabase/migrations/`, `supabase/functions/` | `feature-builder-data` | supabase-dev-guidelines, security, sentry-integration |
-| UI i dane w jednej atomowej IU | `feature-builder-fullstack` | tailwind-react-guidelines, ux-ui-guidelines, supabase-dev-guidelines, security, sentry-integration |
+| tylko UI: `*.vue` w `src/components/` i `src/views/`, composables prezentacyjne w `src/composables/`, `*.css`, `src/assets/` | `feature-builder-ui` | vue-tailwind-guidelines, ux-ui-guidelines |
+| tylko backend: `src/main/java/`, `src/main/resources/db/migration/`, `src/test/java/`, `application*.yml`, `pom.xml` | `feature-builder-data` | spring-boot-guidelines, security, observability-guidelines |
+| kontrakt API w obu warstwach (rekord DTO + endpoint + wrapper w `src/api.ts` + komponent) | `feature-builder-fullstack` | vue-tailwind-guidelines, ux-ui-guidelines, spring-boot-guidelines, security, observability-guidelines |
 
-Skill `supabase-dev-guidelines` ładuje się z frontmattera roli w każdym projekcie. Gdy projekt nie używa Supabase, builder pomija komendy i wzorce Supabase z tego skilla, a migracje i dostęp do danych robi narzędziami projektu (z planu i `CLAUDE.md`).
+Wrapper w `src/api.ts` z typami odwzorowującymi DTO idzie do IU, która zmienia kontrakt: z endpointem w tej samej IU —
+`feature-builder-fullstack`; do istniejącego endpointu, bez zmian w backendzie — `feature-builder-ui`. W workspace
+z wieloma repo IU nie łączy plików dwóch repo, chyba że zmienia kontrakt, który oba czytają — wtedy tabela plików podaje
+repo przy każdej ścieżce. Warianty `-figma` wybiera planner fazy tak jak w rdzeniu.
+
+Skille `supabase-dev-guidelines` i `tailwind-react-guidelines` ten stack usuwa; buildery vue-spring ich nie ładują.
 
 ## Ścieżki warstw
 
-- UI: ekrany, komponenty, layouty, nawigacja, animacje i stany widoczne dla użytkownika — pliki w `src/components/`,
-  `src/features/`, `src/pages/`, `*.css`.
-- Dane (pure-data): `src/lib/`, `src/hooks/`, `supabase/`, testy i konfiguracja.
-- Flaga warstwy prezentacji w review fazy: komponenty, style, HTML, szablony, `public/`.
-- Stała czytana przez serwer i klienta (rejestr stałych planu): moduł bez Reacta (`src/config/…`, `src/lib/…`),
-  nie `src/components/`, `src/pages/` ani `src/hooks/`.
+- UI: ekrany, komponenty, layouty, nawigacja, animacje i stany widoczne dla użytkownika — pliki `*.vue`
+  w `src/components/` i `src/views/`, composables prezentacyjne w `src/composables/`, `*.css`, `src/assets/`, router.
+- Dane (pure-data): `src/main/java/`, `src/main/resources/db/migration/`, `application*.yml`, `pom.xml`, wrapper
+  `src/api.ts` bez zmian w komponentach, testy i konfiguracja.
+- Flaga warstwy prezentacji w review fazy: komponenty `.vue`, style, `index.html`, `public/`, `src/assets/`.
+- Stała czytana przez backend i front (rejestr stałych planu): po stronie backendu w rekordzie albo klasie konfiguracji,
+  po stronie frontu w module bez Vue (`src/config/…`, `src/utils/…`), nie w `src/components/` ani `src/views/`.
