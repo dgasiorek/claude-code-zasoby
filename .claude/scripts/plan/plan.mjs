@@ -8,10 +8,26 @@
 //                                                  czesci PR); rozmiarPr = szacunek plikow do recenzji bota per faza i czesc
 //   plan.mjs generuj <plan.md> [--nazwa <zadanie>] [--data RRRR-MM-DD] [--zapisz] [--nadpisz]
 //                                                  pliki zadania z planu; bez --zapisz tylko liczniki; plan z bledami — nic
+//   plan.mjs odswiez <docs/active/zadanie> [--od <rewizja>] [--zapisz] [--pomin-brakujace]
+//                                                  zmiana planu technicznego po starcie zadania: roznica miedzy planem z rewizji
+//                                                  (domyslnie HEAD) a obecnym nalozona na plik zadan; odhaczenia i linie przebiegu
+//                                                  zostaja, pozycja przeniesiona miedzy jednostkami zabiera odhaczenie; bez --zapisz
+//                                                  tylko lista zmian; stanu przebiegu nie zmienia
 //   plan.mjs gotowosc <docs/active/zadanie>        plan, srodowisko E2E, checklista przygotowania, galaz i czyste drzewo,
 //                                                  runner testow bez .claude/**
 //   plan.mjs blokery <docs/active/zadanie>         nieodhaczone blokery checklisty z faza, ktora wstrzymuja (bootstrap autopilota;
 //                                                  pozycje startu = faza 1)
+//   plan.mjs spojnosc <plan.md> [--zapisz --fazy <1,2,…> --otwarte <N> [--bez-czytania <3,…>]]
+//                                                  stan przegladu spojnosci planu (odcisk bez stanu checkboxow); z --zapisz
+//                                                  zapis docs/plans/<plan>.spojnosc.json po przegladzie agentem spojnosc-planu;
+//                                                  --otwarte 0 wymaga czystego czytania kazdej fazy zgodnego z jej obecna trescia,
+//                                                  --bez-czytania = fazy zamykane bez czytania po limicie tur (bramka
+//                                                  „OK z zastrzezeniem”)
+//   plan.mjs spojnosc <plan.md> --faza <N> --czytanie | --czysta | --roznica
+//                                                  czytanie fazy recenzentem: --czytanie przed uruchomieniem agenta (tura, odciski
+//                                                  pol, lista pol zmienionych od poprzedniej tury), --czysta po wyniku „brak
+//                                                  otwartych pozycji”, --roznica (bez zapisu) = pola zmienione miedzy dwoma
+//                                                  ostatnimi czytaniami — dla recenzenta tury 2+
 //   plan.mjs designerski <plan.md> --iu <IU-N>      blok kontekstu designerskiego buildera jednostki (DESIGN.md, SPEC.md, SPEC
 //                                                  i PNG ekranow z pola Makiety); tresc pusta = blok pominiety
 // Wynik: JSON na stdout. Kod wyjscia: 0 = ok, 1 = do poprawy (bledy planu, STOP bramki, katalog zadania zajety),
@@ -25,7 +41,9 @@ import { liczLinieKodu, podsumowanieBudzetu } from './budzet-pliku.mjs'
 import { rozmiarPlanu } from './czesci-pr.mjs'
 import { blokeryZadania, gotowosc } from './gotowosc.mjs'
 import { blokDesignerski } from './makiety.mjs'
+import { odswiezZadanie } from './odswiez.mjs'
 import { parsujPlan } from './plan-techniczny.mjs'
+import { oznaczCzysta, roznicaFazy, stanPrzegladu, zapiszCzytanie, zapiszPrzeglad } from './spojnosc.mjs'
 import { sprawdzPlan } from './walidacja-planu.mjs'
 import { zadanieZPlanu } from './zadanie.mjs'
 
@@ -34,12 +52,15 @@ const KOD_ZLYCH_ARGUMENTOW = 2
 const KOD_WYJATKU = 3
 const USTAWIENIA = /** @type {const} */ ({
   projekt: { type: 'string' }, nazwa: { type: 'string' }, data: { type: 'string' },
-  zapisz: { type: 'boolean' }, nadpisz: { type: 'boolean' }, iu: { type: 'string' },
+  zapisz: { type: 'boolean' }, nadpisz: { type: 'boolean' }, iu: { type: 'string' }, od: { type: 'string' },
+  fazy: { type: 'string' }, otwarte: { type: 'string' }, 'pomin-brakujace': { type: 'boolean' },
+  faza: { type: 'string' }, czytanie: { type: 'boolean' }, czysta: { type: 'boolean' }, roznica: { type: 'boolean' },
+  'bez-czytania': { type: 'string' },
 })
 
 /** @param {string} komunikat @returns {never} */
 function zleArgumenty(komunikat) {
-  process.stderr.write(`plan: ${komunikat}\nUzycie: plan.mjs linie <plik>... | sprawdz <plan.md> | generuj <plan.md> [--nazwa <zadanie>] [--data RRRR-MM-DD] [--zapisz] [--nadpisz] | gotowosc <docs/active/zadanie> | blokery <docs/active/zadanie> [--projekt <katalog>]\n`)
+  process.stderr.write(`plan: ${komunikat}\nUzycie: plan.mjs linie <plik>... | sprawdz <plan.md> | generuj <plan.md> [--nazwa <zadanie>] [--data RRRR-MM-DD] [--zapisz] [--nadpisz] | odswiez <docs/active/zadanie> [--od <rewizja>] [--zapisz] [--pomin-brakujace] | spojnosc <plan.md> [--zapisz --fazy <1,2> --otwarte <N> [--bez-czytania <3>]] | spojnosc <plan.md> --faza <N> --czytanie|--czysta|--roznica | gotowosc <docs/active/zadanie> | blokery <docs/active/zadanie> [--projekt <katalog>]\n`)
   process.exit(KOD_ZLYCH_ARGUMENTOW)
 }
 
@@ -71,7 +92,7 @@ function odmowaZapisu(katalog, nadpisz) {
     return p ? readFileSync(join(katalog, p), 'utf8') : ''
   }
   if (pliki.includes('.autopilot-state.json') || pliki.some((p) => /^review-faza-\d+\.md$/.test(p))) {
-    return 'zadanie ma przebieg autopilota (.autopilot-state.json albo review-faza-N.md) — postępu nie nadpisuję'
+    return 'zadanie ma przebieg autopilota (.autopilot-state.json albo review-faza-N.md) — postępu nie nadpisuję; zmianę planu po starcie przenosi `plan.mjs odswiez <katalog zadania>`'
   }
   if (/^- \[x\]/m.test(tresc('-zadania.md'))) return 'plik zadań ma odhaczone pozycje — postępu nie nadpisuję'
   if (/^## Dziennik\n+\S/m.test(tresc('-kontekst.md'))) return 'dziennik w pliku kontekstu ma wpisy — postępu nie nadpisuję'
@@ -87,7 +108,7 @@ function planWzgledny(projekt, sciezka) {
 
 /**
  * @param {string[]} positionals
- * @param {{ projekt?: string, nazwa?: string, data?: string, zapisz?: boolean, nadpisz?: boolean, iu?: string }} values
+ * @param {{ projekt?: string, nazwa?: string, data?: string, zapisz?: boolean, nadpisz?: boolean, iu?: string, od?: string, fazy?: string, otwarte?: string, 'pomin-brakujace'?: boolean, faza?: string, czytanie?: boolean, czysta?: boolean, roznica?: boolean, 'bez-czytania'?: string }} values
  */
 function wykonaj(positionals, values) {
   const [polecenie, sciezka, ...reszta] = positionals
@@ -107,7 +128,42 @@ function wykonaj(positionals, values) {
     const wynik = gotowosc(projekt, sciezka.replace(/\/$/, ''))
     zakoncz(wynik, wynik.ok)
   }
+  if (polecenie === 'odswiez') {
+    const { pliki, ...wynik } = odswiezZadanie(projekt, sciezka.replace(/\/$/, ''), { od: values.od, pominBrakujace: values['pomin-brakujace'] === true })
+    const zapisane = wynik.ok && values.zapisz ? Object.keys(pliki) : []
+    for (const s of zapisane) writeFileSync(join(projekt, s), pliki[s])
+    zakoncz({ ...wynik, zapisane }, wynik.ok)
+  }
   if (polecenie === 'blokery') zakoncz({ ok: true, ...blokeryZadania(projekt, sciezka.replace(/\/$/, '')) }, true)
+  if (polecenie === 'spojnosc') {
+    const planRel = planWzgledny(projekt, sciezka)
+    const fazyPlanu = parsujPlan(readFileSync(join(projekt, planRel), 'utf8')).fazy.map((f) => f.oznaczenie)
+    const lista = (/** @type {string | undefined} */ v) => (v ?? '').split(',').map((f) => f.trim()).filter(Boolean)
+    const spozaPlanu = (/** @type {string[]} */ fazy) => {
+      const nieznane = fazy.filter((f) => !fazyPlanu.includes(f))
+      if (nieznane.length) zakoncz({ ok: false, bledy: [`fazy spoza planu: ${nieznane.join(', ')} (plan ma: ${fazyPlanu.join(', ')})`] }, false)
+    }
+    const tryby = [values.czytanie, values.czysta, values.roznica].filter(Boolean).length
+    if (values.faza !== undefined || tryby) {
+      if (!values.faza || tryby !== 1 || values.zapisz) zleArgumenty('spojnosc --faza <N> wymaga dokładnie jednego z --czytanie, --czysta, --roznica (bez --zapisz)')
+      spozaPlanu([values.faza])
+      const wynik = values.czytanie ? zapiszCzytanie(projekt, planRel, values.faza, data)
+        : values.czysta ? oznaczCzysta(projekt, planRel, values.faza)
+          : roznicaFazy(projekt, planRel, values.faza)
+      zakoncz(wynik, wynik.ok)
+    }
+    if (values['bez-czytania'] !== undefined && !values.zapisz) zleArgumenty('--bez-czytania tylko z --zapisz')
+    if (values.zapisz) {
+      if (!values.fazy || !/^\d+$/.test(values.otwarte ?? '')) zleArgumenty('spojnosc --zapisz wymaga --fazy <1,2,…> i --otwarte <liczba>')
+      const fazy = lista(values.fazy)
+      const bezCzytania = lista(values['bez-czytania'])
+      spozaPlanu([...fazy, ...bezCzytania])
+      const zapis = zapiszPrzeglad(projekt, planRel, { fazy, otwarte: Number(values.otwarte), data, bezCzytania })
+      if (!zapis.ok) zakoncz({ ok: false, bledy: zapis.bledy }, false)
+    }
+    const stan = stanPrzegladu(projekt, planRel, fazyPlanu)
+    zakoncz(stan, stan.ok)
+  }
   if (polecenie === 'designerski') {
     if (!values.iu) zleArgumenty('designerski wymaga --iu <IU-N>')
     const plan = parsujPlan(readFileSync(join(projekt, planWzgledny(projekt, sciezka)), 'utf8'))

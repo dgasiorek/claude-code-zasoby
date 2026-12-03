@@ -39,13 +39,13 @@ const complete = readFileSync(resolve(KATALOG, '../dev-docs-complete-wf.js'), 'u
 // eslint-disable-next-line no-new-func -- ekstrakcja funkcji z pliku workflowu tego repo, nie z inputu
 const A = new Function(
   `${wytnij(autopilot, '// ── Bramka wejscia (P4)', '// ── Koniec bramki wejscia')}
-   return { decyzjaWejscia, decyzjaTestowStartu, decyzjaClaudeMd, decyzjaBlokeraFazy, fazyUkonczone, instrukcjaCommita }`,
+   return { decyzjaWejscia, decyzjaTestowStartu, decyzjaClaudeMd, decyzjaBlokeraFazy, decyzjaSpojnosci, fazyUkonczone, instrukcjaCommita }`,
 )()
 
 // eslint-disable-next-line no-new-func -- jw.
 const C = new Function(
   `${wytnij(complete, '// ── Archiwum (P4)', '// ── Koniec archiwum')}
-   return { pathspecArchiwum, krokOgrodu, komunikatArchiwum, szkieletDecyzji, sprawdzDecyzje, czesciPr, czesciZWyniku, uwagaZmiennych, PROG_PLIKOW_PR }`,
+   return { pathspecArchiwum, krokOgrodu, komunikatArchiwum, szkieletDecyzji, sprawdzDecyzje, czesciPr, czesciZWyniku, uwagaZmiennych, zdanieOtwartych, PROG_PLIKOW_PR }`,
 )()
 
 const ZADANIE = 'docs/active/zadanie-x'
@@ -155,6 +155,8 @@ test('claude_md: plik decyzji na main z do-uzgodnienia = STOP z komenda uzgodnie
   assert.match(d.stop.powod, /docs\/decisions\/2026-10-02-smoke-autopilot\.md/)
   assert.match(d.stop.naprawa, /git switch main/)
   assert.match(d.stop.naprawa, /\/dev-pr --claude-md smoke-autopilot/)
+  // Pilot Nawykometr W21: galaz zadania zalozona przed uzgodnieniem nie ma nowego CLAUDE.md.
+  assert.match(d.stop.naprawa, /wroc na galaz zadania, wciagnij uzgodniony CLAUDE\.md \(`git merge main`\) i swiezy run/)
   assert.match(d.stop.naprawa, /\/dev-autopilot-wf docs\/active\/zadanie-x/)
 })
 
@@ -220,6 +222,53 @@ test('bloker fazy: autopilot sprawdza pierwsza faze przed testami startu, a kazd
   assert.ok(start > 0 && start < autopilot.indexOf('if (wejscie.testyStartu) {'), 'bloker pierwszej fazy przed testami startu')
   const petla = wytnij(autopilot, 'for (const numerFazy of kolejka) {', "if (faza.execute === 'pending') {")
   assert.match(petla, /const bloker = decyzjaBlokeraFazy\(numerFazy, stan\.wejscie\.blokery, sciezka\)\s*\n\s*if \(bloker\) \{\s*\n\s*return await stopRun\(\{ \.\.\.bloker, faza: numerFazy/)
+})
+
+// Weryfikacja partii 26–45, punkt 53: autopilot nie sprawdzal przegladu spojnosci planu — plan bez przegladu szedl do runu.
+// Swieze zadanie = STOP na starcie; zadanie w toku (aa-exam E3, planowane przed bramka) = uwaga; brak pola = brak kontroli.
+const CZERWONA = { ok: false, powod: 'plan zmieniony po przeglądzie spójności (odcisk inny niż w docs/plans/p.spojnosc.json) → /dev-plan krok 6.2b' }
+const SWIEZE = [{ numer: 1, execute: 'pending', review: 'pending', fix: 'none' }, { numer: 2, execute: 'pending', review: 'pending', fix: 'none' }]
+
+test('punkt 53: swieze zadanie bez waznego przegladu spojnosci = STOP z powodem ze skryptu i naprawa 6.2b + swiezy run', () => {
+  const d = A.decyzjaSpojnosci(SWIEZE, CZERWONA, ZADANIE)
+  assert.equal(d.uwaga, null)
+  assert.ok(d.stop)
+  assert.equal(d.stop.powod, `start: przeglad spojnosci planu — ${CZERWONA.powod}`)
+  assert.equal(d.stop.naprawa, '/dev-plan krok 6.2b (przeglad spojnosci), potem swiezy run: w osobnej wiadomosci z samym poleceniem (bez warunkow i prosb): /dev-autopilot-wf docs/active/zadanie-x')
+})
+
+test('punkt 53: zadanie w toku (faza zbudowana albo jednostki zapisane) = tylko uwaga; przeglad ok albo brak pola = nic', () => {
+  const zbudowana = [{ ...SWIEZE[0], execute: 'done' }, SWIEZE[1]]
+  const przerwana = [{ ...SWIEZE[0], iuUkonczone: ['IU-1'] }, SWIEZE[1]]
+  for (const fazy of [zbudowana, przerwana]) {
+    const d = A.decyzjaSpojnosci(fazy, CZERWONA, ZADANIE)
+    assert.equal(d.stop, null)
+    assert.equal(d.uwaga, `przeglad spojnosci planu nieaktualny, zadanie w toku — run idzie dalej: ${CZERWONA.powod}`)
+  }
+  assert.deepEqual(A.decyzjaSpojnosci([{ ...SWIEZE[0], iuUkonczone: [] }], CZERWONA, ZADANIE).stop?.naprawa.startsWith('/dev-plan'), true, 'pusta lista iuUkonczone to swieze zadanie')
+  assert.deepEqual(A.decyzjaSpojnosci(SWIEZE, { ok: true, powod: '' }, ZADANIE), { stop: null, uwaga: null })
+  assert.deepEqual(A.decyzjaSpojnosci(SWIEZE, undefined, ZADANIE), { stop: null, uwaga: null }, 'starszy plan.mjs bez pola')
+})
+
+// Analiza vibersi audyt-paczki-1-2: faza zamknieta bez czytania za zgoda operatora — bramka zielona z zastrzezeniem.
+test('przeglad spojnosci z zastrzezeniem (ok, powod „OK z zastrzezeniem”) = bez STOP, uwaga z powodem; takze w zadaniu w toku', () => {
+  const zastrzezenie = { ok: true, powod: 'OK z zastrzeżeniem: faza 3 zmieniona po ostatnim czytaniu (zamknięta bez czytania)' }
+  for (const fazy of [SWIEZE, [{ ...SWIEZE[0], execute: 'done' }, SWIEZE[1]]]) {
+    assert.deepEqual(A.decyzjaSpojnosci(fazy, zastrzezenie, ZADANIE), { stop: null, uwaga: `przeglad spojnosci planu: ${zastrzezenie.powod}` })
+  }
+})
+
+test('punkt 53: bootstrap przepisuje spojnosc z plan.mjs blokery; schemat ja dopuszcza; decyzja przed blokerem i testami startu', () => {
+  const schemat = wytnij(autopilot, '        blokery: {\n', "      required: ['zmiany', 'doctorKod'")
+  assert.match(schemat, /spojnosc: \{\n\s+type: 'object',\n\s+additionalProperties: false,\n\s+properties: \{ ok: \{ type: 'boolean' \}, powod: \{ type: 'string' \} \},\n\s+required: \['ok', 'powod'\],/)
+  // Pole w `properties` obiektu blokery (additionalProperties: false), opcjonalne: starszy skrypt go nie zwraca.
+  assert.match(schemat, /required: \['ok', 'powod'\],\n {12}\},\n {10}\},\n {10}required: \['checklista', 'blokery'\],/)
+  assert.match(schemat, /required: \['faza', 'linia', 'tresc'\],\n {14}\},\n {12}\},\n {12}\/\/ Punkt 53: stan przegladu/, 'spojnosc obok checklista i blokery, nie za properties')
+  assert.match(autopilot, /przepisz pola\n {3}checklista, blokery i spojnosc \(gdy wynik je ma\) 1:1 do wejscie\.blokery/)
+  const decyzja = autopilot.indexOf('const bramkaSpojnosci = decyzjaSpojnosci(stan.fazy, stan.wejscie.blokery && stan.wejscie.blokery.spojnosc, sciezka)')
+  assert.ok(decyzja > 0 && decyzja < autopilot.indexOf('const blokerStartu = ') && decyzja < autopilot.indexOf('if (wejscie.testyStartu) {'))
+  assert.match(autopilot, /if \(bramkaSpojnosci\.stop\) \{\n {2}return await stopRun\(\{ \.\.\.bramkaSpojnosci\.stop, stan \}\)/)
+  assert.match(autopilot, /uwagaSpojnosci: bramkaSpojnosci\.uwaga,/)
 })
 
 test('fazyUkonczone liczy fazy domkniete w zadaniu, nie tylko w tym runie', () => {
@@ -308,7 +357,9 @@ test('czesci PR: dwie czesci = tabela z commitami ciecia do podsumowania i infor
   const dwie = C.czesciPr(C.czesciZWyniku(wynikCzesci([
     { czesc: 1, fazy: '1–3', od: SHA_A, do: SHA_B, doRecenzji: 93 }, { czesc: 2, fazy: '4–6', od: SHA_B, do: SHA_C, doRecenzji: 101 },
   ])), 'etap-3')
-  assert.equal(dwie.uwaga, 'PR w 2 częściach: część 1: fazy 1–3 (93), część 2: fazy 4–6 (101) — commity cięcia w podsumowaniu, wysyłka: `/clear`, potem `/dev-pr --czesc 1`')
+  assert.equal(dwie.uwaga, "PR w 2 częściach: część 1: fazy 1–3 (93), część 2: fazy 4–6 (101) — commity cięcia w podsumowaniu, po smoke'u: `/clear`, potem `/dev-pr 3 --bez-merge --czesc 1`")
+  // Punkt 38: tabela w podsumowaniu podaje tryb autonomiczny bez merge'a dla pierwszej i ostatniej czesci.
+  assert.ok(dwie.sekcja?.endsWith("Wysyłka po smoke'u: `/clear`, potem `/dev-pr 3 --bez-merge --czesc 1`; po merge'u każdej części `/clear` i następna, do `/dev-pr 3 --bez-merge --czesc 2` (rebase na główną gałąź)."), dwie.sekcja ?? '')
   assert.ok(dwie.sekcja?.includes('| Część | Fazy | Od | Do | Plików do recenzji |\n|---|---|---|---|---|\n| 1 | 1–3 | 6ada855e2f76 | 909f669f0efc | 93 |\n| 2 | 4–6 | 909f669f0efc | czubek gałęzi | 101 |'), dwie.sekcja ?? '')
   assert.match(dwie.sekcja ?? '', /^PR w 2 częściach \(cięcie: pomiar na końcach faz;/)
   assert.doesNotMatch(`${dwie.uwaga}${dwie.sekcja}`, /per obszar|per katalog/)
@@ -358,7 +409,8 @@ test('smoke: zmienne srodowiska galezi skryptem (krok 6) i kontrola po zapisie; 
   const p = smokePrompt('zadanie-x')
   assert.match(p, /6\. ZMIENNE SRODOWISKA dodane w galezi: `node \.claude\/scripts\/smoke\/zmienne\.mjs`/)
   assert.match(p, /KONTROLA ZMIENNYCH po zapisie pliku: `node \.claude\/scripts\/smoke\/zmienne\.mjs --smoke <plik>`\. Kod 1 = pole braki[\s\S]*Nie konczysz, dopoki kod nie jest 0/)
-  assert.match(p, /spoza zrodel \(1\)-\(6\)/)
+  // Punkt 40, krok 2: zrodlo 7 to wiersze sekcji decyzji z known-issues.
+  assert.match(p, /spoza zrodel \(1\)-\(7\)/)
   assert.match(wytnij(complete, 'const SMOKE_RESULT = {', '\n}\n'), /required: \['plik', 'pozycje', 'e2eNieuruchomione', 'zmienne'\]/)
   const z = (/** @type {object} */ o) => `cos\n${JSON.stringify(o)}`
   const sekretny = { nazwa: 'SUPABASE_SECRET_KEY', zrodla: ['.env.example:17'] }
@@ -369,84 +421,111 @@ test('smoke: zmienne srodowiska galezi skryptem (krok 6) i kontrola po zapisie; 
   assert.match(C.uwagaZmiennych({ plik: '', zmienne: z({ baza: 'a', zmienne: [sekretny] }) }), /bez pozycji w smoke'u: SUPABASE_SECRET_KEY/)
   assert.match(C.uwagaZmiennych({ plik: 'docs/operator/s.md', zmienne: z({ baza: 'a', zmienne: [sekretny] }) }), /bez --smoke/)
   assert.match(C.uwagaZmiennych({ plik: 'docs/operator/s.md', zmienne: 'Error: cos' }), /^UWAGA: kontrola zmiennych srodowiska w smoke'u bez wyniku/)
-  assert.match(complete, /const uwagi = \[sprawdzDecyzje\(wynik\.decyzje, nazwaZadania\), pr\.uwaga, uwagaZmiennych\(smoke\)\]/)
+  assert.match(complete, /const uwagi = \[sprawdzDecyzje\(wynik\.decyzje, nazwaZadania\), pr\.uwaga, uwagaZmiennych\(smoke\),/)
 })
 
-// P22 B2: vibersi etap 4 — smoke i oba PR w jednej sesji: sesja glowna 4,49 M wobec 1,42 M wszystkich runow PR. Ramka smoke'u
-// konczy sie linia z /clear i /dev-pr; sama sesja smoke'u PR nie wysyla. Ta sama tresc w workflowie i w skillu.
-test('smoke: ramka „Jak kontynuowac” konczy smoke linia „Następny krok: /clear, potem /dev-pr --czesc 1” bez /dev-pr w sesji', () => {
+// vibersi audyt-paczki-1-2: smoke mial sekcje „Przed wdrozeniem i po merge'u” i „Staging”, ale zadna linia checkboxa nie miala
+// dopisku „po deployu”, wiec otwarte.mjs policzyl 0 po deployu, a /dev-pr pytalby o 22 otwarte pozycje zamiast 17.
+test('smoke: pozycje czekajace na merge albo wdrozenie dostaja w linii checkboxa dopisek „(po deployu)” (workflow i skill)', () => {
   /** @type {(nazwaZadania: string) => string} */
   // eslint-disable-next-line no-new-func -- jw.
   const smokePrompt = new Function(`return (nazwaZadania) => {\n${wytnij(complete, 'const smokePrompt = `', 'Zwroc obiekt zgodny ze schematem.`')}\nreturn smokePrompt\n}`)()
-  const linia = 'Po ostatnim punkcie zakończ linią „Następny krok: /clear, potem /dev-pr --czesc 1” (podsumowanie zadania'
-  assert.ok(smokePrompt('zadanie-x').includes(linia))
-  assert.match(smokePrompt('zadanie-x'), /„Następny krok: \/clear, potem \/dev-pr”\)\. \/dev-pr w tej sesji nie uruchamiaj\./)
-  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
-  assert.ok(skill.includes(linia))
-  assert.match(skill, /„Następny krok: \/clear, potem \/dev-pr”\)\. \/dev-pr w tej sesji nie uruchamiaj\./)
+  const plaski = (/** @type {string} */ t) => t.replace(/\n\s*/g, ' ')
+  const p = plaski(smokePrompt('zadanie-x'))
+  const skill = plaski(readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8'))
+  const regula = 'Pozycja, której nie da się sprawdzić przed wysłaniem PR, bo czeka na merge albo wdrożenie (migracje na dev i produkcji, zmienne w ustawieniach deployu, staging, produkcja), ma w linii checkboxa dopisek „(po deployu)”: skrypt otwartych spraw liczy ją osobno, a /dev-pr nie pyta o nią przed wysłaniem PR.'
+  assert.ok(p.includes(regula), 'workflow: regula dopisku')
+  assert.ok(skill.includes(regula), 'skill: regula dopisku')
+  assert.match(p, /Sam naglowek sekcji .* nie wystarcza: skrypt czyta tylko linie checkboxow/)
 })
 
-// P24 IU-8: punkty wizualne smoke'u w formacie czytanym przez narzedzie makiet (.claude/scripts/makieta/), odeslanie do /makieta
-// przed pierwszym punktem wizualnym i w ramce „Jak kontynuowac”, kontrola formatu skryptem. Te same zdania w workflowie i w skillu.
-test('smoke: format punktu wizualnego, zdanie o /makieta przed punktami i w ramce, kontrola makieta.mjs sprawdz — w workflowie i w skillu', () => {
+// P22 B2: vibersi etap 4 — smoke i oba PR w jednej sesji: sesja glowna 4,49 M wobec 1,42 M wszystkich runow PR. Sesja smoke'u
+// konczy sie linia z /clear i /dev-pr, sama PR nie wysyla. Punkt 40, krok 4: dluga ramka do wklejania zniknela, smoke prowadzi
+// skill /dev-smoke; sekcja „Jak kontynuowac” w pliku smoke'u (workflow i skill archiwizacji) podaje komende skilla i linie konca.
+test('smoke: sekcja „Jak kontynuowac” odsyla do /dev-smoke, a /dev-smoke konczy linia „Następny krok” bez /dev-pr w sesji', () => {
+  /** @type {(nazwaZadania: string) => string} */
+  // eslint-disable-next-line no-new-func -- jw.
+  const smokePrompt = new Function(`return (nazwaZadania) => {\n${wytnij(complete, 'const smokePrompt = `', 'Zwroc obiekt zgodny ze schematem.`')}\nreturn smokePrompt\n}`)()
+  const plaski = (/** @type {string} */ t) => t.replace(/\n\s*/g, ' ')
+  const p = plaski(smokePrompt('zadanie-x'))
+  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
+  const ramka = plaski(skill.slice(skill.indexOf('## Jak kontynuować w nowej sesji'), skill.indexOf('Reguły: sekrety tylko nazwami')))
+  const zdania = [
+    'Sesja zaczyna od „Decyzji przed PR”, potem sama przechodzi listę i zatrzymuje się tylko przy pozycjach dla człowieka.',
+    'Kończy się linią „Następny krok: /clear, potem /dev-pr 3 --bez-merge --czesc 1” (zadanie bez części PR: „Następny krok: /clear, potem /dev-pr 3 --bez-merge”); /dev-pr w sesji smoke\'u nie rusza.',
+  ]
+  for (const z of zdania) {
+    assert.ok(p.includes(z), `workflow: ${z}`)
+    assert.ok(ramka.includes(z), `skill: ${z}`)
+  }
+  assert.ok(p.includes('`/clear`, potem `/dev-smoke zadanie-x`'), 'workflow: komenda skilla z nazwa zadania')
+  assert.ok(ramka.includes('`/clear`, potem `/dev-smoke <zadanie>`'), 'skill: komenda skilla')
+  // Ramki do wklejania juz nie ma: starsze smoke'i nie moga jej przeniesc przez regule ukladu sekcji.
+  assert.doesNotMatch(ramka, /Skopiuj jako pierwszą wiadomość|odhaczaj za mnie w pliku/)
+  assert.doesNotMatch(p, /ramka do wklejenia jako pierwsza wiadomosc|odhaczaj za mnie w pliku/)
+  assert.match(p, /Wyjatek ukladu: sekcja "Jak kontynuowac w nowej sesji" zawsze wg zdan wyzej/)
+  assert.match(skill, /Wyjątek: sekcja „Jak kontynuować w nowej sesji” zawsze według układu niżej/)
+  assert.match(skill, /— po smoke'u: \/clear, potem \/dev-pr 3 --bez-merge --czesc 1\n/, 'raport archiwizacji: ta sama komenda')
+  assert.match(skill, /→ w nowej sesji: \/clear, potem \/dev-smoke \$ARGUMENTS/, 'raport archiwizacji odsyla do skilla')
+  // Punkt 37 (piszemy_wirale 08.11): odhaczony plik bez commita zatrzymywal etap start /dev-pr na brudnym drzewie. Commit pliku
+  // smoke'u jawna sciezka robi teraz skill /dev-smoke, przed linia „Następny krok”.
+  const smokeSkill = plaski(readFileSync(resolve(KATALOG, '../../skills/dev-smoke/SKILL.md'), 'utf8'))
+  const koniec = smokeSkill.slice(smokeSkill.indexOf('## 5. Koniec'))
+  const commit = 'Zacommituj plik smoke\'u i dokumenty zmienione w sesji jawnymi ścieżkami, bez `git add -A` (`/dev-pr` wymaga czystego drzewa)'
+  const linia = 'Ostatnia linia: „Następny krok: /clear, potem /dev-pr 3 --bez-merge --czesc 1”'
+  assert.ok(koniec.includes(commit), 'dev-smoke: commit pliku smoke\'u')
+  assert.ok(koniec.includes(linia) && koniec.indexOf(commit) < koniec.indexOf(linia), 'dev-smoke: commit przed linia „Następny krok”')
+  assert.ok(koniec.includes('bez niej „Następny krok: /clear, potem /dev-pr 3 --bez-merge”'))
+  assert.ok(koniec.includes('`/dev-pr` w tej sesji nie uruchamiasz'))
+})
+
+// P24 IU-8: punkty wizualne smoke'u mają format czytany przez przegląd stacku; narzędzie i zdania do smoke'u leżą w slocie
+// dev-docs-complete/references/stack.md, sekcja „Punkty wizualne” (IU-2.7, D2). Treść web: stacks/web/__tests__/makieta.test.mjs.
+test('smoke: format punktu wizualnego w workflowie i w skillu, zdania i kontrola ze slotu, bez zdania do ramki', () => {
   /** @type {(nazwaZadania: string) => string} */
   // eslint-disable-next-line no-new-func -- jw.
   const smokePrompt = new Function(`return (nazwaZadania) => {\n${wytnij(complete, 'const smokePrompt = `', 'Zwroc obiekt zgodny ze schematem.`')}\nreturn smokePrompt\n}`)()
   const p = smokePrompt('zadanie-x')
   const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
-  const zdania = [
+  const slot = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/references/stack.md'), 'utf8')
+  assert.match(slot, /^## Punkty wizualne$/m)
+  const splaszczony = skill.replace(/\n\s+/g, ' ')
+  for (const z of [
     'Punkt wizualny ma postać „- [ ] <Urządzenie>[, <stan>]: `<trasa>` obok `visual-diff/<ekran>-figma.png` (viewport <W>×<H>) → Wejście: <adres z przykładowym slugiem z seeda i co kliknąć>. Porównaj: <2–4 konkretne elementy z makiety albo SPEC>. Stany: <każdy stan i jak go wywołać: panel „Sieć”, konto, dane; „brak” dla ekranu bez stanów>”: trasa w backtickach z przykładowym slugiem z seeda (bez znanej trasy „<opis wejścia> obok …”), jedna makieta na punkt, viewport bez dwukropka, bez ogólników typu „zgodne z makietą”.',
-    'Punkty wizualne przejdziesz narzędziem makiet: w sesji smoke\'u wpisz /makieta.',
-    'Przy punktach wizualnych uruchom /makieta; przed /clear zatrzymaj narzędzie (makieta.mjs stop).',
     'Punktem wizualnym jest pozycja ze źródeł (1)–(6), która porównuje ekran z makietą, gdy `docs/active/<zadanie>/visual-diff/<ekran>-figma.png` istnieje; W×H to wymiary makiety z tabeli SPEC.md albo nagłówka `ekrany/<ekran>.md`, ze znakiem ×.',
-    'Kontrola makiet po zapisie pliku: `node .claude/scripts/makieta/makieta.mjs sprawdz --smoke <plik> --pola`. Kod 1 = pole problemy (linie spoza formatu albo bez PNG makiety) — popraw wskazane linie i uruchom kontrolę jeszcze raz; smoke bez punktów wizualnych daje kod 0.',
-  ]
-  for (const z of zdania) {
+  ]) {
     assert.ok(p.includes(z), `workflow: ${z}`)
-    assert.ok(skill.replace(/\n\s+/g, ' ').includes(z), `skill: ${z}`)
+    assert.ok(splaszczony.includes(z), `skill: ${z}`)
   }
-  for (const tekst of [p, skill.replace(/\n\s+/g, ' ')]) assert.match(tekst, /Przed pierwszym punktem wizualnym smoke'u stoi zdanie:? [„"]Punkty wizualne przejdziesz narzędziem makiet/)
-  // Ramka nadal konczy sie zdaniami o „Następny krok” (P22 B2) — zdanie o /makieta stoi przed nimi.
-  const ramka = skill.slice(skill.indexOf('## Jak kontynuować w nowej sesji'))
-  assert.ok(ramka.indexOf(zdania[2]) !== -1 && ramka.indexOf(zdania[2]) < ramka.indexOf('Po ostatnim punkcie zakończ linią'))
-  assert.match(ramka, /\/dev-pr w tej sesji nie uruchamiaj\.\n {3}```/)
-  assert.ok(p.indexOf(zdania[2]) < p.indexOf('Po ostatnim punkcie zakończ linią'))
-})
-
-// P24 IU-8 po recenzji: szablon kroku 3 daje punkt wizualny, ktory przechodzi kontrole formatu narzedzia; zdanie o /makieta
-// stoi bezposrednio przed nim; skill /makieta uzywa stalych narzedzia (limit Monitora, port w Redirect URLs).
-test('smoke: przykładowy punkt wizualny szablonu przechodzi makieta sprawdzFormat; skill /makieta ze stałymi narzędzia', async () => {
-  const { sprawdzFormat } = await import('../../scripts/makieta/punkty.mjs')
-  const { LIMIT_CZEKANIA_MIN } = await import('../../scripts/makieta/kolejka.mjs')
-  const { DOMYSLNY_PORT } = await import('../../scripts/makieta/proces.mjs')
-  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
+  assert.match(p, /Przed pierwszym punktem wizualnym smoke'u stoi zdanie z \.claude\/skills\/dev-docs-complete\/references\/stack\.md, sekcja „Punkty wizualne”/)
+  assert.match(p, /Kontrola makiet po zapisie pliku: wg \.claude\/skills\/dev-docs-complete\/references\/stack\.md, sekcja „Punkty wizualne”/)
+  assert.match(splaszczony, /Przed pierwszym punktem wizualnym smoke'u stoi zdanie z `references\/stack\.md`, sekcja „Punkty wizualne”/)
+  assert.match(splaszczony, /Kontrola makiet po zapisie pliku: wg `references\/stack\.md`, sekcja „Punkty wizualne”/)
+  // Punkt 40, krok 4: ramki nie ma, więc zdania do ramki też nie; przegląd punktów wizualnych w sesji opisuje slot /dev-smoke.
+  assert.doesNotMatch(slot, /Zdanie do ramki/)
+  assert.doesNotMatch(skill, /zdanie do ramki/)
+  assert.doesNotMatch(p, /zdanie do ramki/)
+  assert.match(readFileSync(resolve(KATALOG, '../../skills/dev-smoke/references/stack.md'), 'utf8'), /^## Punkty wizualne$/m)
   const linie = skill.split('\n')
   const i = linie.findIndex((l) => /^ {3}- \[ \] .*obok `visual-diff\/<ekran>-figma\.png`/.test(l))
   assert.ok(i > 0, 'szablon ma punkt wizualny')
-  assert.deepEqual(sprawdzFormat(linie[i].trimStart().replaceAll('<ekran>', 'moje-projekty').replaceAll('<trasa>', '/konto')), [], 'po podstawieniu placeholderów')
-  assert.match(linie[i - 1], /^ {3}Punkty wizualne przejdziesz narzędziem makiet: w sesji smoke'u wpisz \/makieta\./)
-  const makieta = readFileSync(resolve(KATALOG, '../../skills/makieta/SKILL.md'), 'utf8')
-  assert.ok(makieta.includes(`makieta.mjs czekaj --limit-min ${LIMIT_CZEKANIA_MIN}`))
-  assert.ok(makieta.includes(`http://127.0.0.1:${DOMYSLNY_PORT}/**`))
-  assert.ok(makieta.includes('zgloszenia --smoke <plik>'))
-  assert.ok(!/Read[^\n]*PNG|otwórz[^\n]*PNG/i.test(makieta), 'skill nie każe czytać PNG')
+  assert.match(linie[i - 1], /^ {3}<zdanie przed punktami z sekcji „Punkty wizualne”>/)
 })
 
-// P28 (4): zgloszenia na koniec przegladu — skill zna zdarzenie konca przegladu, tryb „od razu” i dokument ustalen.
-test('skill /makieta: zdarzenie przeglad-zakonczony, --zgloszenia od-razu na prośbę, dokument ustaleń przed poprawkami', () => {
-  const makieta = readFileSync(resolve(KATALOG, '../../skills/makieta/SKILL.md'), 'utf8')
-  assert.ok(makieta.includes('Zdarzenie `przeglad-zakonczony`'))
-  assert.ok(makieta.includes('`--zgloszenia od-razu`'))
-  assert.ok(makieta.includes('docs/operator/<data>-<zadanie>-makiety-ustalenia.md'))
-  assert.ok(makieta.indexOf('## Koniec przeglądu') < makieta.indexOf('## Droga awaryjna'))
-  assert.match(makieta, /Zakończ\s+przegląd/)
-  assert.match(makieta, /Kolejne `przeglad-zakonczony`[^]*?aktualizuje\s+ten sam dokument ustaleń/)
-  assert.match(makieta, /W trybie „na koniec” po przeglądzie\s+obsłuż je jak w sekcji „Koniec przeglądu”/)
-})
-
-// P28 (6): adres narzedzia w uslugach z lista hostow — skill podaje pole `hosty` startu i wpis Turnstile.
-test('skill /makieta: pole hosty z wyniku startu i host 127.0.0.1 w widgecie Turnstile', () => {
-  const makieta = readFileSync(resolve(KATALOG, '../../skills/makieta/SKILL.md'), 'utf8')
-  assert.ok(makieta.includes('`hosty`'))
-  assert.match(makieta, /Turnstile wymaga `127\.0\.0\.1` w hostach\s+widgetu/)
+// Punkt 40, krok 6 (punkt 45): zdanie o otwartych sprawach z otwarte.mjs przez archiwizacje do raportu autopilota, nie ze slow modelu.
+test('archiwizacja: zdanie o otwartych sprawach 1:1 z otwarte.mjs; brak wyniku = uwaga, nie zgadywanie', () => {
+  const z = (/** @type {unknown} */ o) => `cos na stdout\n${JSON.stringify(o)}`
+  assert.equal(C.zdanieOtwartych(z({ ok: true, zdanie: 'Otwarte: 2 pozycji smoke\'u, 1 odłożonych (docs/operator/odlozone.md).' })), 'Otwarte: 2 pozycji smoke\'u, 1 odłożonych (docs/operator/odlozone.md).')
+  assert.equal(C.zdanieOtwartych(z({ ok: false, wyjatek: 'x' })), null)
+  assert.equal(C.zdanieOtwartych(z({ ok: true, zdanie: 'Wszystko zamknięte w całości.' })), null, 'zdanie spoza skryptu odrzucone')
+  assert.equal(C.zdanieOtwartych(''), null)
+  // Weryfikacja partii, punkt 49: po padzie autora smoke'u skrypt widzi brak pliku i mowi „brak” — zdanie mowi wtedy, ze lista nie powstala.
+  const poPadzie = C.zdanieOtwartych(z({ ok: true, zdanie: 'Otwarte: brak (bez smoke\'u, nic odłożonego).' }), 'zadanie-x')
+  assert.match(poPadzie, /^Otwarte: nieznane — lista smoke'u nie powstala \(autor smoke'u padl\).*\/dev-docs-complete zadanie-x\.$/)
+  assert.doesNotMatch(poPadzie, /brak \(bez smoke/)
+  assert.match(complete, /const otwarte = zdanieOtwartych\(wynik\.otwarte, smokeStatus === 'agent-null' \? nazwaZadania : null\)/)
+  assert.match(complete, /10\. Otwarte sprawy: \\`node \.claude\/scripts\/smoke\/otwarte\.mjs --zadanie \$\{nazwaZadania\}\\` -> otwarte = ostatnia linia stdout 1:1/)
+  assert.match(complete, /otwarte \? null : `UWAGA: liczba otwartych spraw nieznana/)
+  assert.match(complete, /return \{ \.\.\.wynik, otwarte, uwagi,/)
+  assert.match(autopilot, /otwarte: \(complete && complete\.otwarte\) \|\| null, smokeStatus: /)
 })

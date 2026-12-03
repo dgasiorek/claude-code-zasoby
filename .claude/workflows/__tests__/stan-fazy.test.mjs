@@ -57,8 +57,25 @@ test('trescStanu: JSON pliku stanu z polami do wznowienia, bez pol bootstrapu', 
     fazy: STAN.fazy,
     zakonczenie: STAN.zakonczenie,
     bazaZielona: null,
+    walidacjaTesty: null,
   })
   assert.equal(JSON.parse(tresc).fazy[0].baza, 'abc1234')
+})
+
+// Smoke operatora (dev-docs-complete-wf) bral liczbe testow z pliku stanu, ale trescStanu jej nie zapisywala:
+// naglowek smoke'u zawsze dostawal „testy zielone wg walidacji koncowej” bez liczby.
+test('trescStanu: wynik testow walidacji koncowej idzie do pliku stanu pod kluczem, ktory czyta smoke', () => {
+  const plik = JSON.parse(wf.trescStanu({ ...STAN, walidacjaTesty: 'PASS 412/412' }))
+  assert.equal(plik.walidacjaTesty, 'PASS 412/412')
+  const smoke = readFileSync(resolve(KATALOG, '../dev-docs-complete-wf.js'), 'utf8')
+  assert.match(smoke, /\.autopilot-state\.json -> pole walidacjaTesty \("PASS X\/Y"\)/)
+  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
+  assert.match(skill, /\.autopilot-state\.json` → pole `walidacjaTesty`/)
+  assert.doesNotMatch(smoke + skill, /walidacjaWynik\.testy/)
+})
+
+test('wiring: walidacja koncowa wpisuje liczbe testow do stanu przed zapisem', () => {
+  assert.match(zrodlo, /stan\.walidacjaWynik = walidacja\n {2}stan\.walidacjaTesty = walidacja\.testy \|\| null\n {2}oznaczStan\(\)/)
 })
 
 test('trescStanu: opis findingu z cudzyslowem daje poprawny JSON', () => {
@@ -114,9 +131,32 @@ test('domkniecie: punkt zapisu stanu po dossier, tylko przy status=completed; be
 })
 
 test('wiring execute-wf: punkt zapisu doklejony do promptu domkniecia, wynik niesie baze fazy z JS', () => {
-  assert.match(zrodloExecute, /domknieciePrompt\(sciezka, faza, buildResults, bazaFazy\(plan\), plikBramek\(sciezka, faza\)\) \+ punktZapisuStanu\(sciezka, faza, bazaFazy\(plan\), args\.stanPoExecute\)/)
-  assert.match(zrodloExecute, /return wynik && \{ \.\.\.wynik, baza: bazaFazy\(plan\) === 'HEAD' \? null : bazaFazy\(plan\) \}/)
+  assert.match(zrodloExecute, /domknieciePrompt\(sciezka, faza, buildResults, bazaFazy\(plan\), plikBramek\(sciezka, faza\), ukonczoneWczesniej, decyzjeAutopilota\) \+ punktZapisuStanu\(sciezka, faza, bazaFazy\(plan\), args\.stanPoExecute\)/)
+  assert.match(zrodloExecute, /const bazaWyniku = bazaFazy\(plan\) === 'HEAD' \? null : bazaFazy\(plan\)\n/)
+  assert.match(zrodloExecute, /return wynikDomkniecia\(wynik, faza, buildResults, bazaWyniku, decyzjeAutopilota\)/)
   assert.match(zrodloExecute, /stanZapisany: \{ type: \['boolean', 'null'\]/)
+})
+
+// Weryfikacja partii 26–45, punkt 54: `return wynik && {…}` przy padzie domkniecia dawal null — stan bez bazy, decyzje przepadaly.
+test('execute-wf: domkniecie bez wyniku = partial z baza fazy, decyzjami i jednostkami builderow (zgodny z EXECUTE_RESULT)', () => {
+  assert.doesNotMatch(zrodloExecute, /return wynik && \{/)
+  // Walidacja 51–55, punkt 60: funkcja wykonana na danych (dopasowanie tekstu przepuszczalo `if (!wynik) return null` dopisane obok).
+  // eslint-disable-next-line no-new-func -- ekstrakcja funkcji z pliku workflowu tego repo, nie z inputu
+  const wynikDomkniecia = new Function(`${wytnij('function wynikDomkniecia(', '\n}\n', zrodloExecute)}\nreturn wynikDomkniecia`)()
+  const buildery = [{ id: 'IU-1', status: 'completed', decyzje: ['x'] }, { id: 'IU-2', status: 'partial' }]
+  assert.deepEqual(wynikDomkniecia(null, 2, buildery, 'abc1234', ['IU-1: x']), {
+    fazaNumer: 2, status: 'partial', iu: [{ id: 'IU-1', status: 'completed' }, { id: 'IU-2', status: 'partial' }], commity: [], testy: 'n/a', odchylenia: [],
+    problem: 'domkniecie fazy nie zwrocilo wyniku (agent padl albo zostal przerwany) — commit fazy mogl juz powstac: sprawdz git log i git status',
+    baza: 'abc1234', decyzjeAutopilota: ['IU-1: x'],
+  })
+  assert.deepEqual(wynikDomkniecia({ fazaNumer: 2, status: 'completed', baza: 'stara' }, 2, buildery, null, []), { fazaNumer: 2, status: 'completed', baza: null, decyzjeAutopilota: [] })
+  // Koniec orkiestracji: wynik agenta domkniecia idzie prosto do funkcji, bez instrukcji pomiedzy.
+  assert.ok(zrodloExecute.endsWith("label: `domkniecie:faza-${faza}` })\n// Baza fazy z JS (P7): autopilot utrwala ja w stanie i podaje review-wf jako args.baza.\nconst bazaWyniku = bazaFazy(plan) === 'HEAD' ? null : bazaFazy(plan)\nreturn wynikDomkniecia(wynik, faza, buildResults, bazaWyniku, decyzjeAutopilota)\n"), 'koncowka execute-wf')
+  const galaz = wytnij('function wynikDomkniecia(', '\n}\n', zrodloExecute)
+  assert.match(galaz, /if \(!wynik\) \{/)
+  // Pola galezi sa w schemacie wyniku domkniecia (baza i decyzjeAutopilota dokleja JS takze w galezi z wynikiem).
+  const schemat = wytnij('const EXECUTE_RESULT = {', '\n}', zrodloExecute)
+  for (const pole of ['fazaNumer', 'status', 'iu', 'commity', 'testy', 'odchylenia', 'problem']) assert.match(schemat, new RegExp(`\\n {4}${pole}: \\{`), pole)
 })
 
 // ── Wiring 14 miejsc (mapa HANDOFF 6a pkt 54) ─────────────────────────────────
@@ -159,8 +199,10 @@ test('wiring: zmiany stanu oznaczaja zapis (oznaczStan), gole zapiszStan() znika
   // P8: minus STOP verify-fix (agent usuniety, K-6 kontroli fixa daje pozycje do poprawki zamiast STOP-u) = 13;
   // P8 sesja 2: plus stan bez P3 po zapisie known-issues (stan sprzed P8, odlozP3ZeStanu) = 14;
   // P14: minus dwa STOP-y E2E w trakcie runu (bloker srodowiska, pad testera) — scenariusze ida na [Manual], run idzie dalej = 12
+  // IU-1.8 (D12): plus STOP blokera srodowiska z polityka stop-rebuild adaptera (review pending, przebudowa) = 13
   const kod = zrodlo.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
-  assert.equal(kod.match(/(?<!function )\boznaczStan\(\)/g)?.length, 12)
+  // Punkt 24 znalezisk: plus dwa STOP-y walidacji nieuruchomionej przez srodowisko agenta (fix, tura poprawkowa) = 15
+  assert.equal(kod.match(/(?<!function )\boznaczStan\(\)/g)?.length, 16)
   assert.equal(zrodlo.match(/label: 'stan:zapis'/g)?.length, 1)
 })
 
@@ -185,6 +227,14 @@ const PLAN_STATE = new Function(
    return PLAN_STATE`,
 )()
 
+test('PLAN_STATE: wynik testow walidacji przechodzi przez bootstrap (swiezy run po walidacji nie gubi go przed smoke)', () => {
+  const pole = new Ajv({ strict: false }).compile(PLAN_STATE.properties.walidacjaTesty)
+  assert.equal(pole('PASS 412/412'), true)
+  assert.equal(pole(null), true)
+  assert.ok(!PLAN_STATE.required.includes('walidacjaTesty'), 'starsze pliki stanu nie maja pola')
+  assert.match(wytnij('function bootstrapPrompt(', '\n}'), /Pole "walidacjaTesty" \(jesli obecne i nie null\) przepisz 1:1/)
+})
+
 test('PLAN_STATE: baza fazy przechodzi przez bootstrap (string albo null), stan bez pola — poprawny (starsze zadania)', () => {
   const faza = new Ajv({ strict: false }).compile(PLAN_STATE.properties.fazy.items)
   const { baza, ...bezBazy } = STAN.fazy[0]
@@ -193,6 +243,30 @@ test('PLAN_STATE: baza fazy przechodzi przez bootstrap (string albo null), stan 
   assert.equal(faza(bezBazy), true)
   assert.equal(baza, 'abc1234')
   assert.match(wytnij('function bootstrapPrompt(', '\n}'), /Pole "baza" fazy \(jesli obecne\) przepisz 1:1/)
+})
+
+// Pilot Nawykometr, run 2: execute skonczyl „partial” po commicie fazy (porazka bramki stack), stan mial baza: null, a swiezy
+// run z plannerem bez pracy dal review diff od galezi glownej (585 plikow zamiast 8).
+test('baza fazy przezywa execute bez „completed” i wznowienie z plannerem bez pracy', () => {
+  const petla = zrodlo.slice(zrodlo.indexOf("if (faza.execute === 'pending') {"), zrodlo.indexOf('// 2) REVIEW'))
+  // Autopilot: baza ze stanu idzie do execute-wf, zostaje w stanie przy STOP-ie i nie ginie, gdy execute jej nie zwraca.
+  assert.match(petla, /workflow\('dev-docs-execute-wf', \{ sciezka, faza: numerFazy, baza: faza\.baza \|\| null, iuUkonczone: faza\.iuUkonczone \|\| \[\], stanPoExecute:/)
+  const stop = petla.slice(petla.indexOf("exec.status !== 'completed'"), petla.indexOf('return await stopRun('))
+  assert.match(stop, /const bazaZExecute = Boolean\(exec && exec\.baza && !faza\.baza\)\n\s+if \(bazaZExecute\) faza\.baza = exec\.baza\n/)
+  assert.match(stop, /if \(bazaZExecute \|\| ukonczoneZExecute \|\| licznikDecyzjiZmieniony \|\| \(exec && exec\.stanZapisany\)\) oznaczStan\(\)/)
+  assert.match(petla, /faza\.baza = exec\.baza \|\| faza\.baza \|\| null/)
+  // Execute-wf: baza z args wygrywa z HEAD-em plannera (takze dla bramek i dossier domkniecia). Punkt 34 zmienil wyjscie plannera
+  // bez pracy: z baza w stanie biegnie domkniecie (bramka, ktora zatrzymala faze, przechodzi przed review) i ono zwraca baze;
+  // wyjscie „nic do zrobienia” zostaje tylko dla fazy bez bazy w stanie.
+  assert.match(zrodloExecute, /const bazaZeStanu = \/\^\[0-9a-f\]\{7,40\}\$\/\.test\(\(args && args\.baza\) \|\| ''\) \? args\.baza : null\nif \(bazaZeStanu\) plan\.baza = bazaZeStanu\n/)
+  assert.ok(zrodloExecute.indexOf('if (bazaZeStanu) plan.baza = bazaZeStanu') < zrodloExecute.indexOf('if (plan.iu.length === 0 && !bazaZeStanu) {'), 'baza ze stanu przed wyjsciem plannera bez pracy')
+  assert.match(zrodloExecute, /if \(plan\.iu\.length === 0 && !bazaZeStanu\) \{\n {2}return \{ fazaNumer: faza, status: 'completed', iu: \[\], commity: \[\], testy: 'brak', odchylenia: \[\], problem: null, baza: null \}/)
+  assert.match(zrodloExecute, /const bazaWyniku = bazaFazy\(plan\) === 'HEAD' \? null : bazaFazy\(plan\)\n/)
+  assert.match(zrodloExecute, /return wynikDomkniecia\(wynik, faza, buildResults, bazaWyniku, decyzjeAutopilota\)/)
+  // To samo przypisanie co w zrodle: po nim bazaFazy(plan) daje baze ze stanu, nie HEAD plannera.
+  const plan = { baza: 'fedcba9' }
+  plan.baza = 'abc1234'
+  assert.equal(ex.bazaFazy(plan), 'abc1234')
 })
 
 const zrodloReview = readFileSync(resolve(KATALOG, '../dev-docs-review-wf.js'), 'utf8')

@@ -15,22 +15,24 @@ const BLOK_DLUGIE_KOMENDY = `
 === DLUGIE KOMENDY (przeczytaj ZANIM uruchomisz testy/buildy — prawa srodowiska, nie sugestie) ===
 (1) Runtime zabija subagenta po ~180s bez zadnego outputu ("agent stalled"); po 6 killach pada CALY run.
 (2) Pojedyncze foreground Bash ma limit 600s (domyslnie 120s) — dluzszej komendy NIE dokonczysz.
-(3) Zimny vitest po inwalidacji cache (Vite optimizeDeps / zmiana zaleznosci lub configu) potrafi MILCZEC
-    przez faze transform/prebundle PRZED pierwszym outputem reportera — cisza to nie zwis; zaden reporter nie pomaga.
+(3) Zimny runner testow po inwalidacji cache (zmiana zaleznosci lub configu) potrafi MILCZEC przed pierwszym
+    outputem reportera — cisza to nie zwis; zaden reporter nie pomaga.
+STACK: runner testow, pliki inwalidujace jego cache, reporter strumieniowy i sygnatury flake'ow infrastruktury
+TEGO projektu sa w .claude/stack/walidacja.md, sekcje „Zimny runner” i „Flake infrastruktury” — przeczytaj je
+PRZED pierwszym uruchomieniem testow.
 REGULY:
-- Komenda mogaca trwac >100s (vitest po zmianie zaleznosci/configu, pelny suite, build): uruchom przez
+- Komenda mogaca trwac >100s (runner testow po zmianie zaleznosci/configu, pelny suite, build): uruchom przez
   Bash z run_in_background i przekierowaniem do pliku logu, potem POLLUJ krotkim Bash co ~45-60s
   (tail loga / sprawdzenie procesu) az do zakonczenia. Kazda sonda = znak zycia dla watchdoga.
 - NIGDY nie podnos timeoutu foreground zamiast isc w tlo — 180s ciszy zabija CIEBIE, nie komende.
-- Po zmianie package.json / lockfile / vite.config / vitest.config przez kogokolwiek w tym runie: pierwszy vitest
-  traktuj jako ZIMNY (pelna procedura tla powyzej).
-- vitest uruchamiaj z --reporter=dot: strumieniowany stdout W TRAKCIE foreground Bash resetuje watchdog,
-  wiec chroni WARM suite'y w oknie 180-600s.
+- Po zmianie package.json / lockfile / configu runnera albo builda (lista w sekcji „Zimny runner”) przez kogokolwiek
+  w tym runie: pierwszy bieg testow traktuj jako ZIMNY (pelna procedura tla powyzej).
+- Runner uruchamiaj z reporterem strumieniowym z sekcji „Zimny runner”: strumieniowany stdout W TRAKCIE foreground
+  Bash resetuje watchdog, wiec chroni WARM suite'y w oknie 180-600s.
   NIE chroni: zimnego cache (transform milczy do konca) ani komend >600s (twardy limit Bash).
-- FLAKE INFRA: gdy pelny suite zglosi na pliku blad infrastruktury workera ([vitest-worker]: Timeout
-  calling "fetch", "Timeout calling", worker terminated, ENOMEM, heap out of memory) — re-runuj TEN plik
-  w izolacji (procedura OSOBNO dla kazdego takiego pliku). PASS w izolacji = flake infra, NIE defekt:
-  odnotuj "flake-infra: <plik> (PASS w izolacji)" i NIE traktuj jako FAIL. FAIL w izolacji = realny defekt.
+- FLAKE INFRA: gdy pelny suite zglosi na pliku blad infrastruktury workera (sygnatury w sekcji „Flake infrastruktury”)
+  — re-runuj TEN plik w izolacji (procedura OSOBNO dla kazdego takiego pliku). PASS w izolacji = flake infra,
+  NIE defekt: odnotuj "flake-infra: <plik> (PASS w izolacji)" i NIE traktuj jako FAIL. FAIL w izolacji = realny defekt.
   Po obsludze flake'ow DOKONCZ przerwany lancuch walidacji (kolejne kroki, np. build).
 === KONIEC BLOKU DLUGICH KOMEND ===`
 
@@ -56,7 +58,7 @@ const BLOK_LIMIT_P3 = `
 === LIMIT I AKCYJNOSC P3 (nity) ===
 Zglaszasz najwyzej 5 findingow P3; gdy widzisz wiecej, wybierz 5 najwartosciowszych. Limit dotyczy wagi P3 — P1 i P2
 zglaszasz wszystkie, bo przemilczany P1 kosztuje wiecej niz kazda liczba nitow. Findingi typu OPERATOR (warunek
-srodowiskowy, nie defekt) nie wliczaja sie do piatki.
+srodowiskowy, nie defekt) i DECYZJA (naprawa poza planem) nie wliczaja sie do piatki.
 P3 trafia do known-issues zadania i do opisu PR, gdzie czyta go operator albo bot bez kontekstu tego review, wiec
 zglaszasz go wtedy, gdy spelnia oba warunki:
   (a) pole \`plik\` wskazuje dokladnie jeden plik z numerem linii (\`sciezka/plik.ts:123\`, nie "?", "kilka miejsc"
@@ -85,7 +87,7 @@ const FINDINGS = {
         additionalProperties: false,
         properties: {
           severity: { type: 'string', enum: ['P1', 'P2', 'P3'] },
-          typ: { type: 'string', enum: ['KOD', 'TEST', 'E2E', 'OPERATOR'], description: 'OPERATOR = weryfikacja niewykonalna headless (wymaga realnego deploya / zewnetrznego srodowiska / providera OAuth) — nie defekt kodu, nie idzie do fix' },
+          typ: { type: 'string', enum: ['KOD', 'TEST', 'E2E', 'OPERATOR', 'DECYZJA'], description: 'OPERATOR = weryfikacja niewykonalna headless (wymaga realnego deploya / zewnetrznego srodowiska / providera OAuth) — nie defekt kodu, nie idzie do fix. DECYZJA = defekt realny, ale naprawa wykracza poza plan (Granice planu, nowa zaleznosc albo runner, zmiana zachowania dla uzytkownika spoza planu) — rozstrzyga operator, nie idzie do fix' },
           plik: { type: 'string', description: 'plik:linia lub "?"' },
           opis: { type: 'string' },
         },
@@ -112,7 +114,7 @@ const E2E_RESULT = {
         additionalProperties: false,
         properties: {
           checkbox: { type: 'string', description: 'tresc wiersza checkboxa [E2E] z *-zadania.md skopiowana 1:1 (bez "- [ ] ", lacznie z ewentualnym suffixem "(SKIP — …)"/"(FAIL: …)")' },
-          flow: { type: 'string', description: 'kebab-case IDENTYFIKATOR flow z linii [E2E] (pierwszy backtick w linii; dla runnera — sciezka e2e/<etap>-run-all.sh) — KLUCZ dopasowania dla scribe (tresc checkboxa moze sie roznic suffixami); "" TYLKO gdy linia nie ma zadnego backticka (starszy format — wtedy scribe dopasowuje po znormalizowanej tresci). W webie flow nie ma osobnego pliku: agent-browser gra scenariusz z opisu linii' },
+          flow: { type: 'string', description: 'kebab-case IDENTYFIKATOR flow z linii [E2E] (pierwszy backtick w linii; dla runnera <etap>-run-all.sh — jego sciezka z tego backticka) — KLUCZ dopasowania dla scribe (tresc checkboxa moze sie roznic suffixami); "" TYLKO gdy linia nie ma zadnego backticka (starszy format — wtedy scribe dopasowuje po znormalizowanej tresci). Czy flow ma osobny plik: .claude/stack/plan-e2e.md, sekcja „Linia scenariusza”' },
           wynik: { type: 'string', enum: ['PASS', 'FAIL', 'SKIP'] },
           // P14: kategoria przyczyny SKIP decyduje, czy scenariusz idzie do fixa, czy na [Manual] (PRZYCZYNY_SKIP).
           przyczyna: { type: 'string', enum: ['nie-dotyczy', 'srodowisko', 'limit-zewnetrzny', 'harness', 'brak-seeda', 'scenariusz-niewykonalny'], description: 'PASS/FAIL: nie-dotyczy. SKIP: srodowisko (aplikacja, baza albo DNS niedostepne), limit-zewnetrzny (limit uslugi zewnetrznej, np. 429 mailera), harness (powierzchnia poza kontrola headless: popup OAuth, natywne okno), brak-seeda, scenariusz-niewykonalny (linia bez wykonalnego opisu)' },
@@ -182,7 +184,7 @@ const REVIEW_RESULT = {
         additionalProperties: false,
         properties: {
           severity: { type: 'string', enum: ['P1', 'P2', 'P3'] },
-          typ: { type: 'string', enum: ['KOD', 'TEST', 'E2E', 'OPERATOR'] },
+          typ: { type: 'string', enum: ['KOD', 'TEST', 'E2E', 'OPERATOR', 'DECYZJA'] },
           plik: { type: 'string' },
           opis: { type: 'string' },
         },
@@ -192,7 +194,7 @@ const REVIEW_RESULT = {
     liczniki: {
       type: 'object',
       additionalProperties: false,
-      properties: { p1: { type: 'integer' }, p2: { type: 'integer' }, p3: { type: 'integer' }, operator: { type: 'integer', description: 'findingi OPERATOR — poza fix, do operator-checklist' } },
+      properties: { p1: { type: 'integer' }, p2: { type: 'integer' }, p3: { type: 'integer' }, operator: { type: 'integer', description: 'findingi OPERATOR — poza fix, do operator-checklist' }, decyzje: { type: 'integer', description: 'findingi DECYZJA — poza fix, do sekcji decyzji w known-issues' } },
       required: ['p1', 'p2', 'p3'],
     },
     severityGate: { type: 'string', enum: ['BLOKUJE', 'ZASTRZEZENIA', 'CZYSTE'] },
@@ -252,14 +254,14 @@ const KONTEKST = {
       type: 'object',
       additionalProperties: false,
       properties: {
-        ui: { type: 'boolean', description: 'faza tyka warstwy prezentacji: komponenty, style, HTML, szablony, public/' },
+        ui: { type: 'boolean', description: 'faza tyka warstwy prezentacji: sciezki UI wg .claude/stack/buildery.md, sekcja „Ścieżki warstw”' },
         dane: { type: 'boolean', description: 'faza tyka danych/IO: SQL, migracje, zapytania, fetch/HTTP, cache, petle po rekordach, praca na plikach' },
         typowanie: { type: 'boolean', description: 'w diffie sa pliki .ts/.tsx ALBO projekt ma tsconfig.json (statyczne typowanie w gre)' },
         nowyModul: { type: 'boolean', description: 'faza dodaje nowy modul/plik zrodlowy albo przesuwa granice warstw (nie: edycja istniejacego pliku)' },
       },
       required: ['ui', 'dane', 'typowanie', 'nowyModul'],
     },
-    e2eCheckboxy: { type: 'integer', description: 'liczba NIEZAZNACZONYCH checkboxow [E2E] tej fazy (prefiksy Test: ORAZ Weryfikacja:) wymagajacych przegladarki/agent-browser (0 gdy brak)' },
+    e2eCheckboxy: { type: 'integer', description: 'liczba NIEZAZNACZONYCH checkboxow [E2E] tej fazy (prefiksy Test: ORAZ Weryfikacja:) wymagajacych srodowiska E2E i narzedzia jazdy testera (0 gdy brak)' },
     // Druga, niezalezna od checkboxow praca testera: visual diff z makietami (sekcja Makiety w feature-tester-e2e.md).
     figmaScreens: { type: 'boolean', description: 'czy plik kontekstu zadania ma niepuste pole figma_screens (mapa ekran -> mockup) — tester robi wtedy visual diff nawet bez checkboxow [E2E]' },
     // Metadane artefaktow — NIGDY tresc diffu (przez wynik agenta zapasowego przeszlaby jako jego tokeny wyjsciowe).
@@ -356,7 +358,8 @@ function mapaBlok(kontekst) {
     ? `
 === PELNY DIFF FAZY (juz przygotowany) ===
 Plik: ${kontekst.diffPlik}
-Zacznij od jednego Read tego pliku — to ten sam diff, ktory inaczej generowalbys sam, wiec wlasny \`git diff\` calej fazy to podwojny koszt.${kontekst.diffUciety ? `
+Zacznij od jednego Read tego pliku — to ten sam diff, ktory inaczej generowalbys sam, wiec wlasny \`git diff\` calej fazy to podwojny koszt.
+Kolumna przed \`|\` to numer linii w pliku po zmianie: \`plik:linia\` w findingu bierzesz z niej, nie z numeru wiersza tego zrzutu.${kontekst.diffUciety ? `
 Ten zrzut jest przyciety (limit 300 KB, znacznik uciecia na koncu pliku), wiec nie jest pelnym obrazem zmian.
 Pliki z listy powyzej, ktorych w zrzucie nie ma, dobierz osobno (Read pliku albo \`git diff -- <plik>\`).` : ''}
 Gdy Read tego pliku sie nie powiedzie albo plik okaze sie pusty (np. /tmp wyczyszczone) — zrob wlasny \`git diff\` fazy: brak artefaktu nie zwalnia Cie z obejrzenia pelnego diffu.`
@@ -368,7 +371,7 @@ Gdy Read tego pliku sie nie powiedzie albo plik okaze sie pusty (np. /tmp wyczys
 === DOSSIER FAZY (juz przygotowane) ===
 Plik: ${kontekst.ctxPlik}
 Zawiera: zmiany fazy, profil stacku, sygnaly diffu, wynik bramek domkniecia (ostrzezenia ESLint, knip,
-przezyte mutanty), sekcje planu technicznego tej fazy, przywolane wiersze "Sledzenie wymagan",
+przezyte mutanty), granice i kluczowe decyzje planu, sekcje planu technicznego tej fazy, przywolane wiersze "Sledzenie wymagan",
 wycinek wiedzy projektu dla plikow fazy, zadania fazy i kontekst designerski.
 Zacznij od jednego Read tego pliku. Pelny plan techniczny i dokument wymagan otwieraj wtedy, gdy jednostka
 implementacyjna odsyla do czegos, czego w dossier nie ma (np. decyzja z innej fazy, wymaganie spoza przywolanych
@@ -444,18 +447,24 @@ finding P1 typ KOD na plik:linia z diffu i doslownym bledem z logu. Przyczyna po
 function reviewerPrompt(sciezka, faza, fokus, poprzednie, kontekst, dodatki = '') {
   return `Review fazy ${faza} zadania w folderze ${sciezka}. Os: ${fokus}.
 ${zrodlaBlok(faza, kontekst)}
-Kazdy finding dostaje wage P1 (blokuje), P2 (wazny) albo P3 (nit) i typ KOD, TEST, E2E albo OPERATOR.
+Kazdy finding dostaje wage P1 (blokuje), P2 (wazny) albo P3 (nit) i typ KOD, TEST, E2E, OPERATOR albo DECYZJA.
+Finding, ktorego naprawa przekracza „Granice planu” z dossier, dodaje zaleznosc albo runner testow, ma typ DECYZJA, nawet gdy defekt jest realny: opis podaje, co operator ma rozstrzygnac i jakie sa wyjscia.
+Typ OPERATOR zostaje dla weryfikacji, ktorej nie da sie wykonac bez czlowieka albo zewnetrznego srodowiska; decyzji o zakresie nim nie oznaczasz.
+Decyzje autopilota (punkt 41): wiersz "[DECYZJA · faza ${faza} · autopilot]" w sekcji "## Decyzje operatora" pliku ${sciezka}/known-issues.md
+opisuje sprzecznosc zrodel planu, ktora builder rozstrzygnal wg hierarchii zrodel (np. scenariusz wymagal tekstu, ktorego makieta nie ma).
+Odstepstwo od Podejscia albo scenariusza opisane takim wierszem nie jest findingiem (ani KOD, ani TEST): rozstrzyga je operator w smoke'u.
+Finding zglaszasz tylko wtedy, gdy kod robi co innego niz opisany wybor albo wybor dotyka danych, bezpieczenstwa lub pieniedzy (typ DECYZJA).
 Wynik to obiekt {findings:[...]} zgodny ze schematem; pliki projektu zostaja bez zmian.
 ${dodatki}${BLOK_ZAUFANIE}${BLOK_LIMIT_P3}${mapaBlok(kontekst)}${rereviewBlok(poprzednie)}`
 }
 
 // Polecenie testera E2E: parametry wywolania i tryb. Procedura (scenariusze, seedy vs kontrakt migracji, srodowisko,
 // przyczyny SKIP, makiety) jest w pliku roli `feature-tester-e2e.md` — jedno zrodlo (P14), bo dwie kopie rozjezdzaly sie.
-// Tryb `bez-przegladarki` = orkiestrator zglosil, ze srodowisko E2E nie dziala (sekcja trybu w pliku roli).
+// Tryb `bez-interakcji` = orkiestrator zglosil, ze srodowisko E2E nie dziala (sekcja trybu w pliku roli).
 const SKILL_WERYFIKACJI = '.claude/skills/weryfikacja/SKILL.md'
 
 function e2ePrompt(sciezka, faza, poprzednie, tryb, kontekst, przyczyna, porcja = null) {
-  const powod = tryb === 'bez-przegladarki' && przyczyna ? `Przyczyna trybu bez-przegladarki (powod wpisow SKIP zamiast ogolnego): ${przyczyna}\n` : ''
+  const powod = tryb === 'bez-interakcji' && przyczyna ? `Przyczyna trybu bez-interakcji (powod wpisow SKIP zamiast ogolnego): ${przyczyna}\n` : ''
   const zakres = porcja ? `Porcja ${porcja.nr} z ${porcja.z}: scenariusze ${porcja.od}–${porcja.do} listy skryptu (pozycja o porcji w pliku roli).\n` : ''
   return `Test E2E fazy ${faza} zadania w folderze ${sciezka}. Tryb: ${tryb}.
 ${zakres}${powod}Skill weryfikacji projektu: ${SKILL_WERYFIKACJI} (gdy istnieje — sekcje Drive i Evidence oraz mapa-funkcji.md obok).
@@ -560,10 +569,10 @@ function przebiegBlok(p) {
 }
 
 // Ostrzezenie o niepotwierdzonych checkboxach wisi na `e2eTryb`, a NIE na `aktywni.includes('e2e')`
-// (2026-07-30). W trybie `bez-przegladarki` tester JEST w `aktywni`, ale przegladarki nie tknal — warunek
+// (2026-07-30). W trybie `bez-interakcji` tester JEST w `aktywni`, ale przegladarki nie tknal — warunek
 // "tester nie odpalil" przepuscilby wtedy scribe'a do odznaczania browserowych checkboxow bez zadnego
 // przebiegu, cicho kasujac gwarancje z poprzedniego audytu. Pytanie jest wiec "czy tester MIAL PRZEGLADARKE".
-function scribePrompt(sciezka, faza, potwierdzone, przebieg, obalone) {
+function scribePrompt(sciezka, faza, potwierdzone, przebieg, obalone, bezKsiegowaniaE2e = false) {
   return `Jestes scribe review fazy ${faza} w ${sciezka}. Otrzymujesz ZWERYFIKOWANE findings (po adversarial verify).
 
 Findings (JSON):
@@ -576,6 +585,7 @@ Findingi OBALONE przez adversarial verify (JSON; NIE sa do naprawy — same do r
 ${JSON.stringify(obalone || [], null, 2)}
 
 1. Zapisz ${sciezka}/review-faza-${faza}.md — pelny raport (findings posortowane P1->P2->P3, statystyki).
+   Werdykt w naglowku: "Gate review (przed fixem): <severityGate>" — gate fazy po cyklu fix podaje wynik autopilota.
    Naglowki w stalym formacie (raporty agreguje parser):
      ## Findingi P1
      ### P1 · KOD · \`sciezka/plik.ts:123\`
@@ -585,8 +595,10 @@ ${JSON.stringify(obalone || [], null, 2)}
      ### P3 · KOD · \`sciezka/plik.ts:7\`
      ## Findingi OPERATOR
      ### OPERATOR · \`sciezka/plik.sql:20\`
-   Zawsze wszystkie cztery sekcje (pusta = "Brak."); finding jako "### <SEVERITY> · <TYP> · \`<plik:linia>\`"
-   (typ KOD | TEST | E2E; OPERATOR bez typu), bez numeracji, emoji, nawiasow kwadratowych i "P2-1". Tresc findingu pod naglowkiem; adnotacje
+     ## Findingi DECYZJA
+     ### DECYZJA · \`sciezka/plik.ts:88\`
+   Zawsze wszystkie piec sekcji (pusta = "Brak."); finding jako "### <SEVERITY> · <TYP> · \`<plik:linia>\`"
+   (typ KOD | TEST | E2E; OPERATOR i DECYZJA bez typu), bez numeracji, emoji, nawiasow kwadratowych i "P2-1". Tresc findingu pod naglowkiem; adnotacje
    "[sceptyk: …]" z opisu jako "*(sceptyk: …)*".
 1b. W tym samym raporcie, po findingach i przed blokiem "## Przebieg review" z punktu 7 (ten blok jest OSTATNI — po nim
    orkiestrator poznaje, ze zapis sie domknal), sekcja "## Obalone przez verify (nie do naprawy)": jedna linia na finding
@@ -600,16 +612,22 @@ ${JSON.stringify(obalone || [], null, 2)}
    "- [ ] Operator: <tresc> — Operator action: <kroki>" (prefiks "Operator:" wyklucza checkbox z liczenia ukonczenia fazy),
    z markerem [E2E] zamienionym na [Manual]. Obie sekcje zapisz jako calosc z TEGO review: istniejaca kopie tej samej
    linii/flow zaktualizuj zamiast dodawac druga, stare pozycje, ktorych tu nie ma, usun.
-2a. P3 typu KOD/TEST zapisz w ${sciezka}/known-issues.md w sekcji "## P3 faza ${faza}", jeden wiersz na finding:
+   Findingi typu DECYZJA nie ida do zadnej z tych dwoch sekcji: zapisz je w ${sciezka}/known-issues.md w sekcji "## Decyzje operatora",
+   jeden wiersz na finding: "- [DECYZJA · faza ${faza} · review] <plik:linia> — <opis>". Brak pliku — utworz go; brak sekcji — wstaw ja na poczatku pliku,
+   pod naglowkiem pierwszego poziomu (gdy jest), przed pierwsza sekcja "## "; sekcja jest — dopisz brakujace wiersze bez duplikatow
+   (ten sam plik:linia i opis = ten sam wiersz), istniejacych nie usuwaj i nie zmieniaj. Naglowek sekcji wystepuje w pliku dokladnie raz.
+2a. P3 typu KOD/TEST${bezKsiegowaniaE2e ? '' : '/E2E'} zapisz w ${sciezka}/known-issues.md w sekcji "## P3 faza ${faza}", jeden wiersz na finding:
    "- 🟡 [P3/<os>] <plik:linia> — <opis>", os = pole _zrodlo findingu (/dev-pr pyta przed PR o P3 osi correctness i security). Fix naprawia tylko P1 i P2; P3 z tej sekcji ida do opisu PR i do bota. Brak pliku —
    utworz go; sekcja juz jest (powtorka review po STOP-ie) — dopisz brakujace wiersze bez duplikatow (ten sam plik:linia
    i opis = ten sam wiersz); istniejacych nie usuwaj. Nowa sekcja stoi przed "## Zamkniete" (gdy jest),
-   inaczej na koncu pliku. Inne sekcje known-issues zostaja bez zmian. P3 typu E2E i OPERATOR obsluguja punkty 2 i 3.
+   inaczej na koncu pliku. Inne sekcje known-issues zostaja bez zmian. ${bezKsiegowaniaE2e
+    ? 'P3 typu E2E z tego przebiegu powstaly na srodowisku z blokerem (powtorka review wystawi nowe) — zostaja tylko w raporcie; OPERATOR i DECYZJA obsluguja punkty 2 i 3.'
+    : 'OPERATOR i DECYZJA obsluguja punkty 2 i 3.'}
 2b. W ${sciezka}/*-kontekst.md dopisz do sekcji \`## Dziennik\` jedna pozycje o tym review: gate, liczniki
-   P1/P2/P3/OPERATOR, sciezka raportu i najwazniejszy wniosek.
+   P1/P2/P3/OPERATOR/DECYZJA, sciezka raportu i najwazniejszy wniosek.
 3. Bookkeeping checkboxow fazy ${faza}.
    a) Linie z markerem [E2E] (Test: i Weryfikacja:) ksieguje sam skrypt — nie edytuj ich recznie i nie kopiuj ich
-      do Operator checklist. ${przebieg.e2eTryb === 'pominiety' ? 'Tester E2E nie byl w tej fazie uruchomiony — linii [E2E] nie ruszasz.' : `Uruchom w korzeniu repo dokladnie:
+      do Operator checklist. ${przebieg.e2eTryb === 'pominiety' ? 'Tester E2E nie byl w tej fazie uruchomiony — linii [E2E] nie ruszasz.' : bezKsiegowaniaE2e ? 'Srodowisko E2E wymaga przebudowy albo naprawy (STOP runu po review) — linii [E2E] nie ruszasz; powtorka review po naprawie odegra je od nowa.' : `Uruchom w korzeniu repo dokladnie:
 ${komendaKsiegowania(sciezka, faza, przebieg.e2ePrzebiegi || [], przebieg.e2eTesterFail)}
       Skrypt odznacza flow z samymi PASS, zostawia FAIL, scenariusze niewykonalne przez srodowisko, limit zewnetrzny,
       harness albo pad testera przenosi na [Manual] z powodem (trafia do smoke'u operatora, run idzie dalej), a pozostale
@@ -617,8 +635,8 @@ ${komendaKsiegowania(sciezka, faza, przebieg.e2ePrzebiegi || [], przebieg.e2eTes
       manual, bezWpisu, manualPozycje) — liczby wpisz do sekcji Bookkeeping. Kod wyjscia rozny od 0 -> tresc bledu do raportu,
       linie [E2E] zostaja bez zmian.`}
    b) Niezaznaczone linie "Weryfikacja:" BEZ markera [E2E] klasyfikujesz po tresci, od gory, pierwsza pasujaca kategoria wygrywa:
-   - CLI (bun, npm, npx, pnpm, yarn, make, node, tsc, vitest, cargo, pytest, ruff, eslint, supabase, psql, deno, curl, wc, git,
-     bash, sh, ./x, *.sh, *.mjs): uruchom komende przez Bash; exit 0 -> [x]; inny kod -> [ ] z suffixem " (FAIL: <skrot bledu>)" i finding P2.
+   - CLI (bun, npm, npx, pnpm, yarn, make, node, tsc, komendy stacku z listy \`komendyCli\` z .claude/stack/profil.json, cargo,
+     pytest, ruff, eslint, supabase, psql, deno, curl, wc, git, bash, sh, ./x, *.sh, *.mjs): uruchom komende przez Bash; exit 0 -> [x]; inny kod -> [ ] z suffixem " (FAIL: <skrot bledu>)" i finding P2.
    - Grep / istnienie pliku (grep, rg, test -f, ls, "brak referencji do", "plik istnieje", "import nie istnieje"):
      uruchom; PASS -> [x]; FAIL -> [ ] z suffixem " (FAIL)" i finding P2.
    - Przegladarka albo czlowiek (URL, agent-browser, "viewport", "kliknij", "screenshot", 🌐, "recznie", "operator", "symulator",
@@ -631,7 +649,7 @@ ${komendaKsiegowania(sciezka, faza, przebieg.e2ePrzebiegi || [], przebieg.e2eTes
      ## Bookkeeping checkboxow Weryfikacja: / Test: [E2E]
      - Odznaczone automatycznie (CLI/grep): X
      - [E2E] odznaczone na podstawie przebiegow testera: Y
-     - [E2E] przeniesione w trakcie runu na [Manual]: M (lista: flow — przyczyna: powod)
+     - [E2E] przeniesione w trakcie runu na [Manual]: M (lista: flow — przyczyna: PELNY dowod testera z "Przebiegi E2E" 1:1, w jednej linii; linia [Manual] w zadaniach ma go skroconego, a smoke odsyla tutaj)
      - [E2E] SKIP do naprawy albo bez wpisu testera: S
      - Pozostawione dla operatora (Manual): Z
      - Niejasne (P3): W
@@ -641,14 +659,14 @@ ${komendaKsiegowania(sciezka, faza, przebieg.e2ePrzebiegi || [], przebieg.e2eTes
      - [ ] Manual: \`<tresc>\` — wymaga operatora
      - [ ] Niejasne: \`<tresc>\` — wymaga przeformulowania w planie
      - [ ] FAIL: \`<tresc>\` — \`<skrot bledu>\` (P2)
-4. Policz liczniki: p1/p2/p3 (tylko KOD/TEST/E2E) oraz operator (osobno — findingi OPERATOR). P2 z bookkeepingu: CLI FAIL, Grep FAIL; P3 z bookkeepingu: Niejasne.
-5. Ustaw severityGate: BLOKUJE (sa P1) / ZASTRZEZENIA (tylko P2) / CZYSTE (zero P1/P2 — sam P3/OPERATOR nie blokuje gate'u).
+4. Policz liczniki: p1/p2/p3 rozlacznie, kazdy finding raz wg swojej wagi (tylko KOD/TEST/E2E) oraz operator (osobno — findingi OPERATOR) i decyzje (osobno — findingi DECYZJA). P2 z bookkeepingu: CLI FAIL, Grep FAIL; P3 z bookkeepingu: Niejasne.
+5. Ustaw severityGate: BLOKUJE (sa P1) / ZASTRZEZENIA (tylko P2) / CZYSTE (zero P1/P2 — sam P3/OPERATOR/DECYZJA nie blokuje gate'u).
 6. Policz e2e {passed, failed, skipped} Z LISTY "Przebiegi E2E" (checkboxy bez wpisu licz jako skipped).
 7. Na koniec raportu wklej DOKLADNIE ten blok (1:1, NIE przeliczaj liczb — sa policzone przez orkiestratora):
 
 ${przebiegBlok(przebieg)}
 
-Zwroc obiekt zgodny ze schematem ReviewResult (findings = finalna lista po bookkeepingu, z findingami OPERATOR wlacznie).`
+Zwroc obiekt zgodny ze schematem ReviewResult (findings = finalna lista po bookkeepingu, z findingami OPERATOR i DECYZJA wlacznie).`
 }
 
 function inspekcjaPrompt(sciezka, faza) {
@@ -664,13 +682,15 @@ Zwroc {kompletny, raportSciezka, e2e}.`
 
 // Liczniki i gate licza sie w JS z findings[] — tak samo jak robi to orkiestrator (policzFindingi
 // w dev-autopilot-wf.js). Findingi OPERATOR sa poza gate'em: to warunki srodowiskowe, nie defekty.
+// DECYZJA (punkt 40) tez jest poza gate'em i poza fixem: naprawa wykracza poza plan, rozstrzyga operator.
 function podsumujFindingi(findings) {
-  const istotne = findings.filter((f) => f.typ !== 'OPERATOR')
+  const istotne = findings.filter((f) => f.typ !== 'OPERATOR' && f.typ !== 'DECYZJA')
   const liczniki = {
     p1: istotne.filter((f) => f.severity === 'P1').length,
     p2: istotne.filter((f) => f.severity === 'P2').length,
     p3: istotne.filter((f) => f.severity === 'P3').length,
-    operator: findings.length - istotne.length,
+    operator: findings.filter((f) => f.typ === 'OPERATOR').length,
+    decyzje: findings.filter((f) => f.typ === 'DECYZJA').length,
   }
   const severityGate = liczniki.p1 > 0 ? 'BLOKUJE' : liczniki.p2 > 0 ? 'ZASTRZEZENIA' : 'CZYSTE'
   return { liczniki, severityGate }
@@ -728,16 +748,16 @@ const WARUNKI = {
 // status srodowiska decyduje, CZYM moze to robic. Obserwacja z runu rownolegle-joby (faza 1): tester
 // przywolany bez srodowiska (e2eSrodowisko: "pominieto") dal 1 passed / 1 failed / 3 skipped — czesc tej
 // pracy zrobilby scribe za darmo, ale ten jeden fail byl realny. Wiec: ograniczamy zakres i MIERZYMY.
-//   'przegladarka'     = domena obecna + srodowisko gotowe ALBO nieznane (standalone) -> jak dotad,
-//   'bez-przegladarki' = domena obecna, ale srodowisko ZNANE i != 'gotowe' -> tylko HTTP/CLI,
+//   'interaktywny'     = domena obecna + srodowisko gotowe ALBO nieznane (standalone) -> jak dotad,
+//   'bez-interakcji'   = domena obecna, ale srodowisko ZNANE i != 'gotowe' -> tylko HTTP/CLI,
 //   'pominiety'        = brak warstwy UI i zero browserowych checkboxow -> tester nie startuje.
 // Domena: checkboxy [E2E] albo makiety Figmy do visual diffu (sekcja Makiety w feature-tester-e2e.md wisi na `figma_screens`).
-// Do 2026-09-02 warunkiem bylo `warstwy.ui` — 10 z 18 uruchomien testera szlo w tryb `przegladarka` przy
+// Do 2026-09-02 warunkiem bylo `warstwy.ui` — 10 z 18 uruchomien testera szlo w tryb `interaktywny` przy
 // `e2eCheckboxy: 0`. Gdy liczba jest NIEZNANA (brak dossier), wracamy do `warstwy.ui` — bez faktow nie wycinamy testera.
 function trybTesteraE2e(warstwy, e2eLiczbaZnana, e2eCheckboxy, figmaScreens, srodowiskoE2E) {
   const domenaE2E = !warstwy || (e2eLiczbaZnana ? (e2eCheckboxy > 0 || figmaScreens) : warstwy.ui)
   if (!domenaE2E) return 'pominiety'
-  return (srodowiskoE2E !== undefined && srodowiskoE2E !== 'gotowe') ? 'bez-przegladarki' : 'przegladarka'
+  return (srodowiskoE2E !== undefined && srodowiskoE2E !== 'gotowe') ? 'bez-interakcji' : 'interaktywny'
 }
 
 // Routing v2 (2026-07-26) — DOMENOWY, nie ilosciowy: reviewer odpala sie, gdy jego domena jest w fazie OBECNA
@@ -779,6 +799,8 @@ const advisorsE2e = (args && args.advisors) || null
 const restartE2e = (args && args.restartE2e) || null
 // Obcy serwer na porcie E2E po restarcie (P19) — nazwana przyczyna trybu bez przegladarki dla testera; null = brak.
 const przyczynaBezPrzegladarki = (args && args.przyczynaBezPrzegladarki) || null
+// Sygnatury blokera srodowiska stacku z adaptera (D12): autopilot bierze je z JSON-u `e2e.mjs restart`; bez nich — rdzen.
+const sygnaturyStacku = (args && Array.isArray(args.sygnaturyBlokera)) ? args.sygnaturyBlokera : []
 // Tiery rozumowania per rola (plan B4). Wystawione jako `args.tiery`, zeby dalo sie porownac dwa
 // ustawienia bez edycji kodu — inaczej kazda proba strojenia kosztu jest commitem w workflow.
 // Tabela D6 (PANEL-WYNIK): efort jawny, bo dziedziczony z sesji zalezal od tego, jaka sesje operator otworzyl.
@@ -792,7 +814,7 @@ const tiery = { ...TIERY_DOMYSLNE, ...((args && args.tiery) || {}) }
 // `effort: undefined` bywa traktowane inaczej niz brak pola — dokladamy klucz tylko gdy tier jest ustawiony.
 const zEffortem = (opts, effort) => (effort ? { ...opts, effort } : opts)
 if (!sciezka || faza === undefined) {
-  return { fazaNumer: -1, findings: [], liczniki: { p1: 0, p2: 0, p3: 0, operator: 0 }, severityGate: 'BLOKUJE', raportSciezka: '', e2e: { passed: 0, failed: 0, skipped: 0 } }
+  return { fazaNumer: -1, findings: [], liczniki: { p1: 0, p2: 0, p3: 0, operator: 0, decyzje: 0 }, severityGate: 'BLOKUJE', raportSciezka: '', e2e: { passed: 0, failed: 0, skipped: 0 } }
 }
 
 // Rozdziel poprzednie findingi po obszarze odpowiedzialnego agenta (pusta lista w trybie swiezego review).
@@ -861,7 +883,7 @@ if (e2eAktywny && !porcjeE2e && brakPrzebiegow(wyniki[indeksE2e])) {
   const powod = wyniki[indeksE2e] ? 'zwrocil wynik BEZ zadnego wpisu przebiegi[]' : 'zwrocil null (watchdog/API)'
   log(`Tester E2E fazy ${faza} ${powod} (checkboxy [E2E]: ${e2eLiczbaZnana ? e2eCheckboxy : 'liczba nieznana — brak dossier'}) — ponawiam raz`)
   wyniki[indeksE2e] = await agent(
-    `${e2ePrompt(sciezka, faza, poprzE2e, e2eTryb, kontekst, przyczynaBezPrzegladarki)}\n\n(Ponowna proba — poprzedni przebieg ${powod}. Kazdy scenariusz z listy skryptu dostaje wpis w przebiegi; scenariusz, ktory milczy w przegladarce, prowadzisz w tle z logiem postepu.)`,
+    `${e2ePrompt(sciezka, faza, poprzE2e, e2eTryb, kontekst, przyczynaBezPrzegladarki)}\n\n(Ponowna proba — poprzedni przebieg ${powod}. Kazdy scenariusz z listy skryptu dostaje wpis w przebiegi; scenariusz, ktory milczy w narzedziu jazdy, prowadzisz w tle z logiem postepu.)`,
     zEffortem({ schema: E2E_RESULT, agentType: 'feature-tester-e2e', label: 'review:e2e:retry', phase: 'Review' }, tiery.reviewer)
   )
 }
@@ -877,13 +899,26 @@ const e2ePrzebiegi = (e2eWynik && Array.isArray(e2eWynik.przebiegi)) ? e2eWynik.
 // fazy, a gdyby sie mylil, scribe zostawi [E2E] jako [ ] i completion-gate to zlapie (nie ma tu cichej zieleni).
 const e2eWykonany = !!e2eWynik && !(e2eMozeMiecCheckboxy && e2ePrzebiegi.length === 0 && e2eCheckboxy > 0)
 const e2eTesterFail = e2eAktywny && e2eMozeMiecCheckboxy && !e2eWykonany
-const e2eStatus = !e2eAktywny
-  ? 'pominiety przez routing'
-  : e2eTesterFail
-    ? (e2eWynik ? 'padl (2x wynik bez zadnego przebiegu) — zadnego dowodu' : 'padl (agent null 2x) — zadnego przebiegu')
-    : e2eWynik
-      ? (e2ePrzebiegi.length === 0 ? `wykonany — brak checkboxow [E2E] w fazie${e2eRetry ? ' (po retry; liczba z dossier nieznana)' : ''}` : `wykonany (tryb ${e2eTryb})${e2eRetry ? ' (po retry)' : ''}`)
-      : 'bez checkboxow [E2E] (dossier: 0, tester nic nie zwrocil — OK)'
+// Punkt 35 (dashboard E2, run wf_a495d97e-47b, fazy 7–11): tester w trybie interaktywnym oddal same SKIP, a faza miala E2E
+// „wykonany”, gate CZYSTE i wynik runu OK. „Nie odegrano” = sa przebiegi, tryb interaktywny, zero PASS i zero FAIL. W trybie
+// bez-interakcji same SKIP sa stanem oczekiwanym (srodowisko E2E niedostepne w trakcie runu), wiec zostaje „wykonany”.
+function e2eNieOdegrano(przebiegi, tryb) {
+  return tryb === 'interaktywny' && przebiegi.length > 0 && !przebiegi.some((p) => p && (p.wynik === 'PASS' || p.wynik === 'FAIL'))
+}
+
+// Status nie zmienia gate'u. Autopilot rozpoznaje faze po poczatku „nie odegrano” (fazyNieOdegrane w dev-autopilot-wf.js)
+// i pokazuje ja w raporcie koncowym; zmiana brzmienia wymaga zmiany po obu stronach (e2e-nie-odegrano.test.mjs).
+function statusTesteraE2e({ aktywny, testerFail, jestWynik, przebiegi, tryb, retry }) {
+  if (!aktywny) return 'pominiety przez routing'
+  if (testerFail) return jestWynik ? 'padl (2x wynik bez zadnego przebiegu) — zadnego dowodu' : 'padl (agent null 2x) — zadnego przebiegu'
+  if (!jestWynik) return 'bez checkboxow [E2E] (dossier: 0, tester nic nie zwrocil — OK)'
+  if (przebiegi.length === 0) return `wykonany — brak checkboxow [E2E] w fazie${retry ? ' (po retry; liczba z dossier nieznana)' : ''}`
+  if (e2eNieOdegrano(przebiegi, tryb)) return `nie odegrano (tryb ${tryb}) — zaden z ${przebiegi.length} scenariuszy nie ma PASS ani FAIL${retry ? ' (po retry)' : ''}`
+  return `wykonany (tryb ${tryb})${retry ? ' (po retry)' : ''}`
+}
+
+const e2eStatus = statusTesteraE2e({ aktywny: e2eAktywny, testerFail: e2eTesterFail, jestWynik: !!e2eWynik, przebiegi: e2ePrzebiegi, tryb: e2eTryb, retry: e2eRetry })
+if (!e2eTesterFail && e2eNieOdegrano(e2ePrzebiegi, e2eTryb)) log(`Tester E2E fazy ${faza}: ${e2eStatus} — scenariusze do odegrania recznie albo ponownie, gate bez zmian`)
 if (e2eTesterFail) log(`Tester E2E fazy ${faza} ${e2eStatus} przy ${e2eLiczbaZnana ? e2eCheckboxy : 'nieznanej liczbie'} checkboxow [E2E] — scenariusze fazy na [Manual] (tester-padl), run idzie dalej`)
 
 // Dedup przebieg 1 — JS (po pliku + poczatku opisu): lapie identyczne sformulowania za darmo.
@@ -911,16 +946,45 @@ if (e2eTesterFail) log(`Tester E2E fazy ${faza} ${e2eStatus} przy ${e2eLiczbaZna
 // komunikatu, a curl 8 pisze „Couldn't connect to server”, czego sygnatury nie znaja. FAIL z „connection refused” nie jest
 // awaria: tester daje FAIL tylko wtedy, gdy `e2e.mjs stan` pokazuje, ze nasz serwer padl z bledem kodu fazy — to defekt do
 // fixa, a fix po naprawie uruchamia serwer od nowa. Findingi nie sa wejsciem (audyt 2026-09-02, A1: `dns.lookup`/`getaddrinfo`
-// w opisie defektu kodu udawal awarie). Sygnatury tylko nazywaja klase awarii w logu runu.
+// w opisie defektu kodu udawal awarie). Sygnatury rdzenia tylko nazywaja klase awarii w logu runu (polityka `manual-restart`:
+// [Manual] i restart serwera w nastepnej fazie). Sygnatury stacku (D12, IU-1.8) przychodza z adaptera w args i sprawdzane sa
+// pierwsze: polityka `stop-rebuild` (mobile: brak modulu natywnego, entitlements) zatrzymuje run z naprawa adaptera.
 const SYGNATURY_BLOKERA = [
-  { re: /err_connection_refused|econnrefused|net::err_connection|connection refused|couldn't connect to server|(localhost|127\.0\.0\.1):\d+[^\n]{0,60}\b(refused|unreachable|timed out|nie odpowiada)/i, klasa: 'dev-server-nieosiagalny' },
-  { re: /err_name_not_resolved|\benotfound\b|\beai_again\b|getaddrinfo\s+(enotfound|eai_again|eai_fail)|could not resolve host/i, klasa: 'host-nierozwiazywalny' },
+  { re: /err_connection_refused|econnrefused|net::err_connection|connection refused|couldn't connect to server|(localhost|127\.0\.0\.1):\d+[^\n]{0,60}\b(refused|unreachable|timed out|nie odpowiada)/i, klasa: 'dev-server-nieosiagalny', polityka: 'manual-restart', naprawa: '' },
+  { re: /err_name_not_resolved|\benotfound\b|\beai_again\b|getaddrinfo\s+(enotfound|eai_again|eai_fail)|could not resolve host/i, klasa: 'host-nierozwiazywalny', polityka: 'manual-restart', naprawa: '' },
+  // Seed, ktory nie wszedl na baze e2e, to niesprawne srodowisko, nie test do odegrania recznie (pilot Nawykometr, run 1: oba
+  // scenariusze zeszly po cichu na [Manual], zadanie zarchiwizowane przy 0 PASS). Tester zaczyna dowod od stalego zwrotu.
+  { re: /^\s*seed nie wsz(?:edł|edl)/i, klasa: 'seed-nie-wszedl', polityka: 'stop-srodowisko', naprawa: 'Zaaplikuj seed recznie ze zmiennymi z .env.e2e (`psql "$SUPABASE_E2E_DB_URL" -v ON_ERROR_STOP=1 -f <seed>`) i usun przyczyne z komunikatu: polaczenie z baza e2e, marker bazy, uprawnienia albo brakujaca migracja (.claude/templates/e2e-env/README.md).' },
 ]
-function wykryjBlokerSrodowiska(przebiegiTestera) {
-  const awaria = (przebiegiTestera || []).find((p) => p && p.wynik === 'SKIP' && p.przyczyna === 'srodowisko')
-  if (!awaria) return null
-  const sygnatura = SYGNATURY_BLOKERA.find((s) => s.re.test(awaria.dowod || ''))
-  return { wykryty: true, klasa: sygnatura ? sygnatura.klasa : 'srodowisko', dowod: String(awaria.dowod || '').slice(0, 500) }
+const POLITYKI_BLOKERA = ['manual-restart', 'stop-rebuild', 'stop-srodowisko']
+// Polityki zatrzymujace run przed zamknieciem review: linie [E2E] bez zmian, swiezy run po naprawie powtarza review z testerem.
+const POLITYKI_STOP = ['stop-rebuild', 'stop-srodowisko']
+// Sygnatura stacku z JSON-u restartu: wpis z nieznana polityka albo wzorcem, ktory sie nie kompiluje, pomijamy (zostaje rdzen).
+function sygnaturaStacku(s) {
+  if (!s || typeof s !== 'object' || typeof s.wzorzec !== 'string' || !POLITYKI_BLOKERA.includes(s.polityka)) return null
+  try {
+    return { re: new RegExp(s.wzorzec, typeof s.flagi === 'string' ? s.flagi : ''), klasa: String(s.klasa || 'srodowisko'), polityka: s.polityka, naprawa: String(s.naprawa || '') }
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e
+    return null
+  }
+}
+function wykryjBlokerSrodowiska(przebiegiTestera, sygnaturyStacku = []) {
+  const awarie = (przebiegiTestera || []).filter((p) => p && p.wynik === 'SKIP' && p.przyczyna === 'srodowisko')
+  if (!awarie.length) return null
+  const sygnatury = [...(Array.isArray(sygnaturyStacku) ? sygnaturyStacku : []).map(sygnaturaStacku).filter(Boolean), ...SYGNATURY_BLOKERA]
+  // Sygnatura z polityka STOP wygrywa z klasa sieciowa w tym samym dowodzie („seed nie wszedl: … connection refused”).
+  const dopasuj = (p) => {
+    const pasujace = sygnatury.filter((s) => s.re.test(p.dowod || ''))
+    return pasujace.find((s) => POLITYKI_STOP.includes(s.polityka)) || pasujace[0]
+  }
+  // Awaria z polityka STOP wygrywa z wczesniejszym SKIP-em bez niej: jeden scenariusz z padnietym seedem zatrzymuje faze.
+  const awaria = awarie.find((p) => POLITYKI_STOP.includes(dopasuj(p)?.polityka)) || awarie[0]
+  const sygnatura = dopasuj(awaria)
+  return {
+    wykryty: true, klasa: sygnatura ? sygnatura.klasa : 'srodowisko', dowod: String(awaria.dowod || '').slice(0, 500),
+    polityka: sygnatura ? sygnatura.polityka : 'manual-restart', naprawa: sygnatura ? sygnatura.naprawa : '',
+  }
 }
 
 // ── E2E po testerze (P14, PANEL-WEJSCIE §2 pkt 6) ──────────────────────────
@@ -972,12 +1036,16 @@ function komendaKsiegowania(sciezka, faza, przebiegi, testerFail) {
 // bez niej `slice` ucinal po kolejnosci reviewerow, czyli wyciszal zawsze tych samych ostatnich.
 const etykietyZrodel = [...aktywni.map((r) => r.key), ...(e2eTryb !== 'pominiety' ? ['e2e'] : [])]
 const wszystkie = wyniki.flatMap((w, i) => (w ? w.findings.map((f) => ({ ...f, _zrodlo: etykietyZrodel[i] || '?' })) : []))
-// Wejscie = przebiegi testera (P14: pole przyczyny, nie tekst findingow). Tylko w trybie `przegladarka` — w `bez-przegladarki`
+// Wejscie = przebiegi testera (P14: pole przyczyny, nie tekst findingow). Tylko w trybie `interaktywny` — w `bez-interakcji`
 // SKIP srodowiska jest stanem OCZEKIWANYM (srodowiska swiadomie nie ma), a nie awaria w trakcie runu.
-const blokerSrodowiska = e2eTryb === 'przegladarka'
-  ? wykryjBlokerSrodowiska(e2ePrzebiegi)
+const blokerSrodowiska = e2eTryb === 'interaktywny'
+  ? wykryjBlokerSrodowiska(e2ePrzebiegi, sygnaturyStacku)
   : null
-if (blokerSrodowiska) {
+// Polityki STOP (stop-rebuild, stop-srodowisko): orkiestrator zatrzymuje run przed zamknieciem review, wiec scribe linii [E2E] nie ksieguje.
+const bezKsiegowaniaE2e = Boolean(blokerSrodowiska && POLITYKI_STOP.includes(blokerSrodowiska.polityka))
+if (bezKsiegowaniaE2e) {
+  log(`AWARIA SRODOWISKA E2E (${blokerSrodowiska.klasa}) wymaga ${blokerSrodowiska.polityka === 'stop-rebuild' ? 'przebudowy' : 'naprawy srodowiska'} — linie [E2E] bez zmian, orkiestrator zatrzyma run z naprawa`)
+} else if (blokerSrodowiska) {
   log(`AWARIA SRODOWISKA E2E (${blokerSrodowiska.klasa}) — SKIP-y srodowiska ida na [Manual]; orkiestrator puszcza faze bez przegladarki, nastepna zaczyna od restartu serwera`)
 }
 const RANGA = { P1: 0, P2: 1, P3: 2 }
@@ -1048,15 +1116,16 @@ phase('Verify')
 // Ominiecie dotyczy WYLACZNIE zrodla 'e2e' (tester ma za soba przebieg); reviewer kodu, ktory sklasyfikowal finding
 // jako typ E2E z lektury kodu, nadal przechodzi przez sceptykow.
 const zE2eTestera = (f) => f.typ === 'E2E' && f._zrodlo === 'e2e'
-const doWeryfikacji = dedup.filter((f) => (f.severity === 'P1' || f.severity === 'P2') && f.typ !== 'OPERATOR' && !zE2eTestera(f))
+// DECYZJA jak OPERATOR: sceptyk obala defekt kodem, a o zakresie planu rozstrzyga operator.
+const doWeryfikacji = dedup.filter((f) => (f.severity === 'P1' || f.severity === 'P2') && f.typ !== 'OPERATOR' && f.typ !== 'DECYZJA' && !zE2eTestera(f))
 const e2eBezVerify = dedup.filter((f) => (f.severity === 'P1' || f.severity === 'P2') && zE2eTestera(f))
 // Globalny limit P3 PO dedupie — per-reviewerowy BLOK_LIMIT_P3 nie ogranicza AGREGATU (8 reviewerow x 5).
 // Przycinamy JAWNIE (log + metryka p3Odrzucone), nigdy po cichu: milczace uciecie czytaloby sie jak
 // "tyle bylo", a to falszywy obraz jakosci fazy. P1/P2 NIE sa tu dotykane pod zadnym warunkiem.
 // OPERATOR poza limitem P3 (spojnie z BLOK_LIMIT_P3 per reviewer): odrzucony finding OPERATOR nie trafilby
 // do "## Operator checklist faza N" ani do smoke'u operatora, a scribe bez findingu odznaczylby [E2E] jako PASS.
-const wszystkieNity = dedup.filter((f) => f.severity === 'P3' && f.typ !== 'OPERATOR')
-const operatorowe = dedup.filter((f) => f.typ === 'OPERATOR')
+const wszystkieNity = dedup.filter((f) => f.severity === 'P3' && f.typ !== 'OPERATOR' && f.typ !== 'DECYZJA')
+const operatorowe = dedup.filter((f) => f.typ === 'OPERATOR' || f.typ === 'DECYZJA')
 // Wybor round-robin po ZRODLE, nie `slice` po kolejnosci wstawiania. Powod (review adwersaryjny 2026-08-08,
 // mobile): findingi wchodza do Mapy w kolejnosci reviewerow (security, performance, architecture,
 // typescript, spec-compliance, simplicity, test-coverage, e2e), wiec proste `slice(0,8)` przy 20+ nitach
@@ -1107,7 +1176,7 @@ function wybierzNity(nityLista, limit, plikiWaznych) {
 }
 // Pliki findingow waznych tej fazy — bez OPERATOR (nie sa defektem kodu, fix ich nie otwiera).
 const plikiWaznych = new Set(
-  dedup.filter((f) => (f.severity === 'P1' || f.severity === 'P2') && f.typ !== 'OPERATOR').map((f) => kluczPliku(f.plik))
+  dedup.filter((f) => (f.severity === 'P1' || f.severity === 'P2') && f.typ !== 'OPERATOR' && f.typ !== 'DECYZJA').map((f) => kluczPliku(f.plik))
 )
 plikiWaznych.delete('?')
 plikiWaznych.delete('')
@@ -1256,7 +1325,7 @@ const potwierdzone = [
   ...operatorowe,
   ...nity,
 ]
-log(`Verify: z ${doWeryfikacji.length} findingow P1/P2 spoza testera potwierdzono ${potwierdzoneKod.length} (+ ${e2eBezVerify.length} E2E testera bez verify, + ${operatorowe.length} OPERATOR, + ${nity.length} nitow)`)
+log(`Verify: z ${doWeryfikacji.length} findingow P1/P2 spoza testera potwierdzono ${potwierdzoneKod.length} (+ ${e2eBezVerify.length} E2E testera bez verify, + ${operatorowe.length} OPERATOR i DECYZJA, + ${nity.length} nitow)`)
 
 // Metryki przebiegu liczone w JS (Filar 3: agent nigdy nie liczy tego, co JS wie na pewno).
 // Ida do raportu review (widok dla czlowieka) I do orkiestratora -> stan -> telemetria (strojenie progow).
@@ -1298,13 +1367,13 @@ const przebieg = {
 
 // Faza 3: scribe zapisuje raport + bookkeeping + liczy severity gate
 phase('Zapis')
-let wynik = await agent(scribePrompt(sciezka, faza, potwierdzone, przebieg, obalone), zEffortem({ schema: REVIEW_RESULT, agentType: 'klasa-orkiestracyjny', label: `scribe:faza-${faza}` }, tiery.scribe))
+let wynik = await agent(scribePrompt(sciezka, faza, potwierdzone, przebieg, obalone, bezKsiegowaniaE2e), zEffortem({ schema: REVIEW_RESULT, agentType: 'klasa-orkiestracyjny', label: `scribe:faza-${faza}` }, tiery.scribe))
 if (!wynik) {
   // Scribe padl — jedna ponowna proba (to JEDYNY agent zapisujacy review-faza-N.md i sekcje
   // "Do poprawy"; bez tych artefaktow fix dziala bez kontekstu, a czlowiek bez widoku).
   log(`Scribe fazy ${faza} padl — ponawiam raz`)
   wynik = await agent(
-    `${scribePrompt(sciezka, faza, potwierdzone, przebieg, obalone)}\n\n(PONOWNA PROBA — poprzedni zapis nie zwrocil wyniku. Pliki zapisuj idempotentnie: nadpisz raport w calosci, sekcje w zadaniach ZASTAP zamiast dopisywac duplikat.)`,
+    `${scribePrompt(sciezka, faza, potwierdzone, przebieg, obalone, bezKsiegowaniaE2e)}\n\n(PONOWNA PROBA — poprzedni zapis nie zwrocil wyniku. Pliki zapisuj idempotentnie: nadpisz raport w calosci, sekcje w zadaniach ZASTAP zamiast dopisywac duplikat.)`,
     zEffortem({ schema: REVIEW_RESULT, agentType: 'klasa-orkiestracyjny', label: `scribe:faza-${faza}:retry` }, tiery.scribe)
   )
 }
@@ -1338,7 +1407,7 @@ if (!wynik) {
   return {
     fazaNumer: faza,
     findings: potwierdzone,
-    liczniki: { p1: 0, p2: 0, p3: 0, operator: 0 },
+    liczniki: { p1: 0, p2: 0, p3: 0, operator: 0, decyzje: 0 },
     severityGate: 'BLOKUJE',
     raportSciezka: '',
     e2e: { passed: 0, failed: 0, skipped: 0 },

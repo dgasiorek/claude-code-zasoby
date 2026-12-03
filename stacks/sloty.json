@@ -1,0 +1,69 @@
+{
+  "opis": "Rejestr slotów stackowych: pliki .claude/stack/, do których rdzeń odsyła po tekst zależny od stacku. .claude/ niesie wariant web; nakładka stacku (stacks/<stack>/) podmienia każdy slot w całości.",
+  "sloty": [
+    {
+      "plik": ".claude/stack/buildery.md",
+      "opis": "Routing IU do builderów po ścieżkach plików, skille builderów, ścieżki warstw UI i danych."
+    },
+    {
+      "plik": ".claude/stack/e2e-srodowisko.md",
+      "opis": "Środowisko E2E stacku: start aplikacji, sonda zdrowia, narzędzie jazdy testera."
+    },
+    {
+      "plik": ".claude/stack/walidacja.md",
+      "opis": "Runner testów, krok build, zimny cache runnera, flake infrastruktury, rozgrzewka cache."
+    },
+    {
+      "plik": ".claude/stack/fix-e2e.md",
+      "opis": "Narzędzie jazdy przy naprawie findingu E2E i sprawdzaniu poprawki wizualnej."
+    },
+    {
+      "plik": ".claude/stack/plan-e2e.md",
+      "opis": "Format linii [E2E] w planie, seedy, granice narzędzia jazdy, serwer aplikacji w scenariuszu."
+    },
+    {
+      "plik": ".claude/stack/po-fazie.md",
+      "opis": "Punkt rozszerzenia po fazie: przebudowa po zmianie warstwy natywnej; web: nic do zrobienia."
+    },
+    {
+      "plik": ".claude/stack/profil.json",
+      "opis": "Slot danych (D15) dla skryptów i hooków: klucze env klienta i strażnika bazy dev, zmienne wbudowane, katalogi seedów i runnerów E2E, glob frontendu, komenda testów powiązanych, komendy CLI stacku, repo szablonu i sygnał drugiego wariantu dla doctora."
+    },
+    {
+      "plik": ".claude/skills/dev-plan/references/stack.md",
+      "opis": "dev-plan: przykłady stacku do przygotowania operatora (klucze klienta, assety, start aplikacji w trybie e2e)."
+    },
+    {
+      "plik": ".claude/skills/dev-docs-complete/references/stack.md",
+      "opis": "dev-docs-complete: wstawki smoke'u operatora (narzędzie jazdy, czego automat nie sprawdzi, klasa błędów, start aplikacji, narzędzie przeglądu punktów wizualnych)."
+    },
+    {
+      "plik": ".claude/skills/dev-smoke/references/stack.md",
+      "opis": "dev-smoke: narzędzie, którym sesja smoke'u klika (przeglądarka albo symulator), i przegląd punktów wizualnych."
+    },
+    {
+      "plik": ".claude/skills/dev-prep/references/stack.md",
+      "opis": "dev-prep: katalogi ekranów i assetów, start serwera API w E2E, pole wymiarów ekranu w makietach."
+    },
+    {
+      "plik": ".claude/skills/dev-compound/references/stack.md",
+      "opis": "dev-compound: technologie stacku i przykład paths we wpisie docs/solutions/."
+    },
+    {
+      "plik": ".claude/skills/weryfikacja-setup/references/stack.md",
+      "opis": "weryfikacja-setup: komendy narzędzia jazdy w przejściu na żywo (Drive, Evidence, zamknięcie)."
+    },
+    {
+      "plik": ".claude/rules/stack.md",
+      "opis": "Reguły stacku do rdzenia coding-rules.md (A0.5 §1): miejsce testów, przypinanie wersji, rozpoznanie trybu aplikacji, wyjątki od zakazu as, budżet paczki i ładowanie leniwe, limit czasu żądania, rozpoznanie React Compilera."
+    },
+    {
+      "plik": ".claude/scripts/e2e/adapter.mjs",
+      "opis": "Adapter E2E (slot plikowy): domyślny port, sonda i komenda startu, port serwera deweloperskiego, narzędzie jazdy, próbny zrzut, uwagi planowania, kroki stacku przed startem, po starcie i po zatrzymaniu, uwaga doctora."
+    },
+    {
+      "plik": ".claude/scripts/bramki/stack.mjs",
+      "opis": "Bramka stacku w domknięciu fazy (slot plikowy): web nic nie sprawdza, Expo uruchamia expo-doctor."
+    }
+  ]
+}

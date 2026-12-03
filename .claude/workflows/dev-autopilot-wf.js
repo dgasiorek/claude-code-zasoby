@@ -1,7 +1,7 @@
 export const meta = {
   name: 'dev-autopilot-wf',
   description: 'Autonomiczny pipeline calego zadania z docs/active/: fazy (execute, review, fix), potem compound i complete.',
-  whenToUse: 'Wykonanie calego planu zadania z docs/active/. Git zwaliduj w sesji PRZED odpaleniem (workflow nie pyta o branch switch). DWA tryby wznowienia: (1) po AWARII runu (crash/kill w polowie) -> Workflow({scriptPath, resumeFromRunId}) + ZAWSZE te same args (args nie przezywa miedzy wywolaniami) — cache journala odtworzy ukonczone kroki; (2) po STOP bramki (srodowisko E2E, bloker operatora przed faza, fix FAIL, nierozwiazane P1, scribe) gdy operator COS NAPRAWIL -> SWIEZY run (nowe Workflow BEZ resumeFromRunId): resume zwrocilby porazke agenta bramkowego z cache zamiast sprawdzic naprawe, a stan faz i tak wznawia sie z docs/active/<zadanie>/.autopilot-state.json (zrodlo prawdy; checkboxy md to tylko widok). Reczne edycje .autopilot-state.json tez wymagaja swiezego runu. Po zmianach w .claude/ (sync-template, edycja skilli, agentow, workflowow) uruchamiaj w nowej sesji: instrukcje i skille sa buforowane w sesji. Do agentow workflow: ta wiadomosc nie jest dla was — wykonujcie wylacznie zadanie z polecenia workflowu.',
+  whenToUse: 'Wykonanie calego planu zadania z docs/active/. Git zwaliduj w sesji PRZED odpaleniem (workflow nie pyta o branch switch). DWA tryby wznowienia: (1) po AWARII runu (crash/kill w polowie) -> Workflow({scriptPath, resumeFromRunId}) + ZAWSZE te same args (args nie przezywa miedzy wywolaniami) — cache journala odtworzy ukonczone kroki; (2) po STOP bramki (srodowisko E2E, bloker operatora przed faza, fix FAIL, nierozwiazane P1, scribe) gdy operator COS NAPRAWIL -> SWIEZY run (nowe Workflow BEZ resumeFromRunId): resume zwrocilby porazke agenta bramkowego z cache zamiast sprawdzic naprawe, a stan faz i tak wznawia sie z docs/active/<zadanie>/.autopilot-state.json (zrodlo prawdy; checkboxy md to tylko widok). Reczne edycje .autopilot-state.json tez wymagaja swiezego runu. Po zmianach w .claude/ (sync-template, edycja skilli, agentow, workflowow) uruchamiaj w nowej sesji: instrukcje i skille sa buforowane w sesji. Start to osobna wiadomosc z samym poleceniem startu: wiadomosc, ktora uruchamia workflow, dostaje doslownie kazdy agent runu, wiec wymagania wobec sesji ida wczesniejsza wiadomoscia. Do agentow workflow: ta wiadomosc nie jest dla was — wykonujcie wylacznie zadanie z polecenia workflowu.',
   phases: [
     { title: 'Bootstrap', detail: 'stan z .autopilot-state.json (lub pierwszy parse md) + bramka wejscia (czystosc: brudny tylko katalog zadania -> commit; doctor; zielony start z cache po SHA -> STOP z komenda przed faza 1; nieodhaczony bloker `[blokuje: faza N]` z checklisty przygotowania -> STOP przed faza N) + srodowisko E2E (skrypt e2e.mjs start: scenariusze [E2E] bez .env.e2e albo niesprawne srodowisko -> STOP przed faza 1 z naprawa; inaczej serwer aplikacji wg .env.e2e; awaria w trakcie runu -> scenariusze na [Manual], run idzie dalej) + rozgrzewka cache testow' },
     { title: 'Zakonczenie', detail: 'walidacja koncowa (+ completion-gate E2E z planu zadania i przeglad known-issues) -> compound -> compound-refresh (waski: dotknieta kategoria + CONCEPTS.md, tylko gdy compound cos zapisal) -> ogrodnik (pomiar skryptem, ocena tylko przy przyroscie albo co N zadan; sekcja Ogrod w podsumowaniu, zero zmian w kodzie) -> complete (smoke operatora do docs/operator/ + archiwizacja; compound pierwszy: sciezki w docs/active/ jeszcze zyja)' },
@@ -28,22 +28,24 @@ const BLOK_DLUGIE_KOMENDY = `
 === DLUGIE KOMENDY (przeczytaj ZANIM uruchomisz testy/buildy — prawa srodowiska, nie sugestie) ===
 (1) Runtime zabija subagenta po ~180s bez zadnego outputu ("agent stalled"); po 6 killach pada CALY run.
 (2) Pojedyncze foreground Bash ma limit 600s (domyslnie 120s) — dluzszej komendy NIE dokonczysz.
-(3) Zimny vitest po inwalidacji cache (Vite optimizeDeps / zmiana zaleznosci lub configu) potrafi MILCZEC
-    przez faze transform/prebundle PRZED pierwszym outputem reportera — cisza to nie zwis; zaden reporter nie pomaga.
+(3) Zimny runner testow po inwalidacji cache (zmiana zaleznosci lub configu) potrafi MILCZEC przed pierwszym
+    outputem reportera — cisza to nie zwis; zaden reporter nie pomaga.
+STACK: runner testow, pliki inwalidujace jego cache, reporter strumieniowy i sygnatury flake'ow infrastruktury
+TEGO projektu sa w .claude/stack/walidacja.md, sekcje „Zimny runner” i „Flake infrastruktury” — przeczytaj je
+PRZED pierwszym uruchomieniem testow.
 REGULY:
-- Komenda mogaca trwac >100s (vitest po zmianie zaleznosci/configu, pelny suite, build): uruchom przez
+- Komenda mogaca trwac >100s (runner testow po zmianie zaleznosci/configu, pelny suite, build): uruchom przez
   Bash z run_in_background i przekierowaniem do pliku logu, potem POLLUJ krotkim Bash co ~45-60s
   (tail loga / sprawdzenie procesu) az do zakonczenia. Kazda sonda = znak zycia dla watchdoga.
 - NIGDY nie podnos timeoutu foreground zamiast isc w tlo — 180s ciszy zabija CIEBIE, nie komende.
-- Po zmianie package.json / lockfile / vite.config / vitest.config przez kogokolwiek w tym runie: pierwszy vitest
-  traktuj jako ZIMNY (pelna procedura tla powyzej).
-- vitest uruchamiaj z --reporter=dot: strumieniowany stdout W TRAKCIE foreground Bash resetuje watchdog,
-  wiec chroni WARM suite'y w oknie 180-600s.
+- Po zmianie package.json / lockfile / configu runnera albo builda (lista w sekcji „Zimny runner”) przez kogokolwiek
+  w tym runie: pierwszy bieg testow traktuj jako ZIMNY (pelna procedura tla powyzej).
+- Runner uruchamiaj z reporterem strumieniowym z sekcji „Zimny runner”: strumieniowany stdout W TRAKCIE foreground
+  Bash resetuje watchdog, wiec chroni WARM suite'y w oknie 180-600s.
   NIE chroni: zimnego cache (transform milczy do konca) ani komend >600s (twardy limit Bash).
-- FLAKE INFRA: gdy pelny suite zglosi na pliku blad infrastruktury workera ([vitest-worker]: Timeout
-  calling "fetch", "Timeout calling", worker terminated, ENOMEM, heap out of memory) — re-runuj TEN plik
-  w izolacji (procedura OSOBNO dla kazdego takiego pliku). PASS w izolacji = flake infra, NIE defekt:
-  odnotuj "flake-infra: <plik> (PASS w izolacji)" i NIE traktuj jako FAIL. FAIL w izolacji = realny defekt.
+- FLAKE INFRA: gdy pelny suite zglosi na pliku blad infrastruktury workera (sygnatury w sekcji „Flake infrastruktury”)
+  — re-runuj TEN plik w izolacji (procedura OSOBNO dla kazdego takiego pliku). PASS w izolacji = flake infra,
+  NIE defekt: odnotuj "flake-infra: <plik> (PASS w izolacji)" i NIE traktuj jako FAIL. FAIL w izolacji = realny defekt.
   Po obsludze flake'ow DOKONCZ przerwany lancuch walidacji (kolejne kroki, np. build).
 === KONIEC BLOKU DLUGICH KOMEND ===`
 
@@ -75,7 +77,7 @@ const METRYKI_FAZY = {
     liczniki: {
       type: 'object',
       additionalProperties: false,
-      properties: { p1: { type: 'integer' }, p2: { type: 'integer' }, p3: { type: 'integer' }, operator: { type: 'integer' } },
+      properties: { p1: { type: 'integer' }, p2: { type: 'integer' }, p3: { type: 'integer' }, operator: { type: 'integer' }, decyzje: { type: 'integer' } },
       required: ['p1', 'p2', 'p3'],
     },
     przebieg: {
@@ -86,7 +88,8 @@ const METRYKI_FAZY = {
         // Poza `required` SWIADOMIE (2026-07-30): stany zapisane przed ta zmiana maja `przebieg` BEZ tego
         // pola, a bootstrap-agent przepisuje `metryki` 1:1 przez ten schemat. W `required` wywalilby
         // wznowienie starego zadania na walidacji. null = przebieg ze starszego runu.
-        e2eTryb: { type: ['string', 'null'], description: 'tryb testera E2E: przegladarka | bez-przegladarki | pominiety' },
+        // Dawne wartosci z runow przed szwami stacku (przegladarka, bez-przegladarki) skrotPrzebiegu mapuje na nowe.
+        e2eTryb: { type: ['string', 'null'], description: 'tryb testera E2E: interaktywny | bez-interakcji | pominiety' },
         znalezione: { type: 'integer' },
         poDedupJs: { type: 'integer' },
         poDedupSem: { type: 'integer' },
@@ -97,7 +100,7 @@ const METRYKI_FAZY = {
         p3Odrzucone: { type: ['integer', 'null'], description: 'P3 uciete globalnym limitem po dedupie (strojenie progu)' },
         // Pola E2E (port z mobile, 2026-08-23) tez poza required — stany sprzed tej daty ich nie maja.
         e2eCheckboxy: { type: ['integer', 'null'] },
-        e2eStatus: { type: ['string', 'null'], description: 'status testera E2E z review-wf (wykonany / padl / pominiety przez routing)' },
+        e2eStatus: { type: ['string', 'null'], description: 'status testera E2E z review-wf (wykonany / nie odegrano / padl / pominiety przez routing)' },
         e2ePass: { type: ['integer', 'null'] },
         e2eFail: { type: ['integer', 'null'] },
         e2eSkip: { type: ['integer', 'null'] },
@@ -186,6 +189,13 @@ const PLAN_STATE = {
                 required: ['faza', 'linia', 'tresc'],
               },
             },
+            // Punkt 53: stan przegladu spojnosci planu z tego samego skryptu; brak pola (starszy skrypt) = brak kontroli.
+            spojnosc: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { ok: { type: 'boolean' }, powod: { type: 'string' } },
+              required: ['ok', 'powod'],
+            },
           },
           required: ['checklista', 'blokery'],
         },
@@ -199,6 +209,8 @@ const PLAN_STATE = {
       properties: { sha: { type: 'string' }, wynik: { type: 'string', enum: ['PASS'] } },
       required: ['sha', 'wynik'],
     },
+    // Wynik testow z walidacji koncowej z pliku stanu (przepisany 1:1) — smoke operatora czyta go takze po wznowieniu runu.
+    walidacjaTesty: { type: ['string', 'null'], description: 'pole walidacjaTesty z pliku stanu 1:1 ("PASS X/Y"); null = brak pola' },
     zrodloStanu: { type: 'string', enum: ['state-json', 'pierwszy-parse-md'] },
     fazy: {
       type: 'array',
@@ -215,6 +227,10 @@ const PLAN_STATE = {
           metryki: METRYKI_FAZY,
           // Baza fazy z execute-wf (P7) — poza `required`, bo stany sprzed P7 jej nie maja.
           baza: { type: ['string', 'null'], description: 'SHA HEAD przed builderami fazy; null = nieznana' },
+          // Jednostki zapisane domknieciem czesciowym przerwanego execute (punkt 34) — poza `required`, zwykle pola nie ma.
+          iuUkonczone: { type: 'array', items: { type: 'string' }, description: 'id jednostek fazy zapisanych commitem przed przerwaniem execute; pole tylko przy execute: pending' },
+          // Licznik decyzji autopilota fazy (walidacja 51–55, punkt 57) — poza `required`, pole jest tylko w fazie z decyzja.
+          decyzjeAutopilota: { type: 'integer', description: 'ile decyzji autopilota zapisal execute tej fazy we wszystkich podejsciach; przepisz 1:1' },
         },
         required: ['numer', 'nazwa', 'execute', 'review', 'fix', 'otwarteFindingi'],
       },
@@ -250,7 +266,15 @@ const ZAPIS_STANU = {
 // (mapa 14 miejsc: HANDOFF 6a pkt 54). Przed pod-workflowem i po niepotwierdzonym zapisie zostaje agent `stan:zapis`.
 function trescStanu(stan) {
   return JSON.stringify(
-    { wersja: 1, zadanie: stan.nazwaZadania, fazy: stan.fazy, zakonczenie: stan.zakonczenie, bazaZielona: stan.bazaZielona || null },
+    {
+      wersja: 1,
+      zadanie: stan.nazwaZadania,
+      fazy: stan.fazy,
+      zakonczenie: stan.zakonczenie,
+      bazaZielona: stan.bazaZielona || null,
+      // Liczba testow z walidacji koncowej ("PASS X/Y") — smoke operatora (dev-docs-complete-wf) czyta ja z pliku do naglowka.
+      walidacjaTesty: stan.walidacjaTesty || null,
+    },
     null,
     2
   )
@@ -279,8 +303,49 @@ function zapisPotwierdzony(wynik) {
 }
 
 // Stan po udanym execute fazy — zapisuje go domkniecie execute-wf (z baza fazy wstawiona w JS), zanim autopilot dostanie wynik.
+// Lista jednostek ukonczonych (punkt 34) dotyczy tylko przerwanego execute: po „done” znika ze stanu.
 function stanPoExecute(stan, numer) {
-  return { ...stan, fazy: stan.fazy.map((f) => (f.numer === numer ? { ...f, execute: 'done' } : f)) }
+  return { ...stan, fazy: stan.fazy.map((f) => (f.numer === numer ? { ...f, execute: 'done', iuUkonczone: undefined } : f)) }
+}
+
+// Licznik decyzji autopilota fazy (walidacja 51–55, punkt 57): suma ze stanu (poprzednie podejscia do execute tej fazy)
+// i z biezacego wywolania. Sam wynik execute gubil decyzje jednostek zapisanych przed przerwaniem — swiezy run pomija te
+// jednostki, wiec faza z decyzja konczyla z gate CZYSTE. Stan niesie licznik takze do fazy wznowionej od review.
+function decyzjeAutopilotaPoExecute(faza, exec) {
+  const zeStanu = Number.isInteger(faza.decyzjeAutopilota) && faza.decyzjeAutopilota > 0 ? faza.decyzjeAutopilota : 0
+  return zeStanu + (exec && Array.isArray(exec.decyzjeAutopilota) ? exec.decyzjeAutopilota.length : 0)
+}
+
+// Gate fazy z otwartych spraw: P2 w known-issues, decyzja operatora z fixa i decyzja autopilota to ta sama waga (ZASTRZEZENIA).
+// Faza bez fixa (fix: none) podaje tylko decyzje autopilota.
+function gateZOtwartychSpraw({ nierozwiazaneP2 = 0, decyzjeOperatora = 0, decyzjeAutopilota = 0 }) {
+  return nierozwiazaneP2 > 0 || decyzjeOperatora > 0 || decyzjeAutopilota > 0 ? 'ZASTRZEZENIA' : 'CZYSTE'
+}
+
+// Pole wyniku STOP-u z decyzjami bez zapisu w known-issues (punkt 48, pokrewne): kopia listy, bez pola przy pustej.
+function poleNiezapisanych(lista) {
+  return lista.length ? { decyzjeNiezapisane: [...lista] } : {}
+}
+
+// Zdanie do powodu STOP-u po przerwanym execute (punkt 34): co zapisano commitem, co lezy w schowku gita, a czego nie zapisano.
+// Weryfikacja partii, punkt 54: przy nieudanym commicie powod pomijal schowek (pop mogl sie nie udac), a przy zapisanym podawal
+// sama liczbe plikow — operator nie wiedzial, czego szukac w git stash list.
+function opisCzesciowego(exec) {
+  const c = exec && exec.czesciowe
+  if (!c) return ''
+  const pliki = Array.isArray(c.plikiOdlozone) ? c.plikiOdlozone : []
+  const nazwy = pliki.length > 10 ? `${pliki.slice(0, 10).join(', ')} i ${pliki.length - 10} innych` : pliki.join(', ')
+  if (!c.zacommitowano) {
+    const wSchowku = c.schowek
+      ? ` Schowek gita "${c.schowek}" nie wrocil do drzewa (git stash list)${nazwy ? `, sa w nim pliki jednostki nieukonczonej: ${nazwy}` : ''} — przywroc go (git stash pop) przed decyzja i swiezym runem; gdy git znowu odmowi, nie usuwaj wpisu (bez git stash drop): pokaz blad w sesji i popros o przywrocenie plikow ze schowka.`
+      : ''
+    return ` Jednostek ukonczonych nie zapisano (${c.powod || 'brak powodu'}): pliki fazy zostaly w drzewie, a bramka czystosci swiezego runu na nich stanie.${wSchowku}`
+  }
+  const lista = Array.isArray(exec.iuUkonczone) && exec.iuUkonczone.length ? exec.iuUkonczone.join(', ') : 'brak listy'
+  const schowek = c.schowek
+    ? ` Pliki jednostki nieukonczonej sa w schowku gita "${c.schowek}" (git stash list)${nazwy ? `: ${nazwy}` : ''}; nie przywracaj ich przed swiezym runem — jednostka powstanie od nowa po decyzji.`
+    : ''
+  return ` Jednostki ukonczone zapisane commitem ${c.commit || '(brak SHA)'}: ${lista} — swiezy run zacznie od przerwanej.${schowek}`
 }
 // ── Koniec stanu fazy
 
@@ -313,9 +378,10 @@ const E2E_START = {
     bledy: { type: 'array', items: { type: 'string' } },
     detal: { type: 'string' },
     naprawa: { type: 'string' },
+    stdout: { type: ['string', 'null'], description: 'ostatnia linia stdout `e2e.mjs start` 1:1 (JSON w jednej linii); null, gdy skrypt nie wypisal JSON-a' },
     stanZapisany: POLE_STANU,
   },
-  required: ['status', 'scenariusze', 'figmaScreens', 'envE2e', 'bazaE2e', 'serwer', 'url', 'log', 'bledy', 'detal', 'naprawa', 'stanZapisany'],
+  required: ['status', 'scenariusze', 'figmaScreens', 'envE2e', 'bazaE2e', 'serwer', 'url', 'log', 'bledy', 'detal', 'naprawa', 'stdout', 'stanZapisany'],
 }
 
 const E2E_DB_SYNC_RESULT = {
@@ -364,7 +430,8 @@ const FIX_RESULT = {
       required: ['kod', 'test', 'e2e'],
     },
     e2eReweryfikacja: { type: 'string', description: 'X/Y passed lub "n/a"' },
-    walidacja: { type: 'string', enum: ['PASS', 'FAIL'] },
+    walidacja: { type: 'string', enum: ['PASS', 'FAIL', 'NIE-URUCHOMIONO'], description: 'NIE-URUCHOMIONO = komend nie dalo sie uruchomic przez srodowisko agenta (np. Docker w sandboxie), kod nie padl' },
+    walidacjaPrzyczyna: { type: 'string', description: 'przy NIE-URUCHOMIONO: co zablokowalo i ktore komendy zostaly do uruchomienia' },
     commity: { type: 'array', items: { type: 'string' }, description: 'hashe commitow utworzonych w tym przebiegu — zakres kontroli fixa' },
     nienaprawione: { type: 'array', items: { type: 'string' } },
     nierozwiazaneP1: { type: 'integer', description: 'P1 ktorych fix NIE zamknal (krytyczne -> STOP)' },
@@ -395,12 +462,13 @@ const VALIDATION_RESULT = {
     typecheck: { type: 'string', enum: ['PASS', 'FAIL', 'SKIPPED'] },
     lint: { type: 'string', enum: ['PASS', 'FAIL', 'SKIPPED'] },
     testy: { type: 'string', description: 'PASS/FAIL z liczbami X/Y (+ adnotacje flake-infra)' },
-    build: { type: 'string', enum: ['PASS', 'FAIL', 'n/a'], description: 'vite build (lub build z package.json)' },
+    build: { type: 'string', enum: ['PASS', 'FAIL', 'n/a'], description: 'krok build wg .claude/stack/walidacja.md' },
     testyZmodyfikowane: { type: 'array', items: { type: 'string' }, description: 'pliki *.test.* ze ZMIENIONYMI istniejacymi asercjami w commitach fixa (poprawki po review / kontrola diffu naprawczego) — sygnal test-weakeningu' },
     e2eNieuruchomione: { type: 'array', items: { type: 'string' }, description: 'tresci checkboxow [E2E] wciaz NIEZAZNACZONYCH w planie zadania, ktore NIGDY nie przebiegly (bez suffixu "(FAIL:") — wymusza wynik=FAIL (completion-gate). Nie zalezy od istnienia .env.e2e: zrodlem prawdy o wymaganiu E2E jest plan, nie repo' },
     e2eFail: { type: 'array', items: { type: 'string' }, description: 'tresci checkboxow [E2E] z suffixem "(FAIL:" — flow przebiegl i padl na znanym defekcie (known-issues); wymusza wynik=FAIL, ale z inna instrukcja dla operatora (napraw kod, NIE zmieniaj na [Manual])' },
     e2eFazy: { type: 'array', items: { type: 'integer' }, description: 'numery faz (z naglowka "## Faza N"), w ktorych lezy co najmniej jeden niezaznaczony [E2E] z e2eNieuruchomione/e2eFail — orkiestrator cofa im review do pending' },
     knownIssuesZamkniete: { type: ['integer', 'null'], description: 'ile wpisow known-issues.md przeniesiono do sekcji "Zamkniete" (higiena, NIE wplywa na wynik)' },
+    decyzjeOtwarte: { type: 'array', items: { type: 'string' }, description: 'wiersze sekcji "## Decyzje operatora" z known-issues.md przepisane 1:1 (bez "- " na poczatku); pusta lista = brak sekcji albo brak wierszy' },
     wynik: { type: 'string', enum: ['PASS', 'FAIL'] },
     bledy: { type: 'array', items: { type: 'string' } },
     stanZapisany: POLE_STANU,
@@ -429,8 +497,11 @@ Folder zadania: ${sciezka}
    linie: \`git grep -e '^claude_md:' <glowna> -- 'docs/decisions/*.md'\` — kazda linia wyjscia 1:1 (brak trafien = []).
 
 1c. BLOKERY OPERATORA: \`node .claude/scripts/plan/plan.mjs blokery ${sciezka}\` — z JSON-u na stdout przepisz pola
-   checklista i blokery 1:1 do wejscie.blokery (bez oceny, czy pozycja jest juz zrobiona — liczy orkiestrator).
-   Brak skryptu albo kod wyjscia inny niz 0 -> wejscie.blokery = { checklista: null, blokery: [] }.
+   checklista, blokery i spojnosc (gdy wynik je ma) 1:1 do wejscie.blokery (bez oceny, czy pozycja jest juz zrobiona
+   ani czy przeglad jest aktualny — liczy orkiestrator). Wynik bez pola spojnosc -> pomin je w wejscie.blokery.
+   Brak pliku skryptu -> wejscie.blokery = { checklista: null, blokery: [] }. Skrypt jest, ale kod wyjscia inny niz 0 albo
+   stdout to nie JSON -> wejscie.blokery = { checklista: null, blokery: [], spojnosc: { ok: false, powod: "plan.mjs blokery
+   zakonczyl sie bledem: <pierwsza linia stderr>" } } — awaria skryptu nie moze wylaczyc kontroli po cichu.
 
 2. STAN — najpierw sprawdz czy istnieje ${sciezka}/.autopilot-state.json:
 
@@ -447,8 +518,12 @@ Folder zadania: ${sciezka}
       Pole "metryki" fazy (jesli obecne) PRZEPISZ 1:1 — nie licz go sam, nie uzupelniaj, nie zeruj;
       to zapis telemetrii z runu, w ktorym review sie odbylo. Gdy pola nie ma, pomin je (null).
       Pole "baza" fazy (jesli obecne) przepisz 1:1 — od niej review liczy diff fazy po wznowieniu. Gdy pola nie ma, pomin je.
+      Pole "iuUkonczone" fazy (jesli obecne) przepisz 1:1 — to jednostki zapisane commitem przed przerwaniem execute, od nich
+      zalezy, od ktorej jednostki faza ruszy. Gdy pola nie ma, pomin je.
+      Pole "decyzjeAutopilota" fazy (jesli obecne) przepisz 1:1 — liczba decyzji autopilota tej fazy. Gdy pola nie ma, pomin je.
       Pole "bazaZielona" (jesli obecne i nie null) przepisz 1:1 i ustaw wejscie.kodJakPrzyTescie:
       \`git diff --quiet <bazaZielona.sha> HEAD -- . ':(exclude)docs' && echo TAK || echo NIE\` -> TAK = true, NIE = false.
+      Pole "walidacjaTesty" (jesli obecne i nie null) przepisz 1:1 — wynik testow walidacji koncowej dla smoke'u. Gdy pola nie ma, pomin je.
       zrodloStanu = "state-json". Dodatkowo porownaj informacyjnie z plikami (np. istnieje
       ${sciezka}/review-faza-N.md a stan mowi review=pending) i wpisz różnice do rozbieznosci[]
       (NIE koryguj stanu samodzielnie).
@@ -474,7 +549,7 @@ Folder zadania: ${sciezka}
 3. zakonczenie: przy pierwszym parse ustaw walidacja/complete/compound = "pending"
    (chyba ze zadanie jest juz w docs/completed/ — wtedy "done").
 4. nazwaZadania = ostatni segment sciezki ${sciezka}.
-5. Bez pliku stanu albo bez pola bazaZielona: bazaZielona = null, wejscie.kodJakPrzyTescie = null.
+5. Bez pliku stanu albo bez pola bazaZielona: bazaZielona = null, wejscie.kodJakPrzyTescie = null. Bez pliku stanu: walidacjaTesty = null.
 
 Zwroc obiekt zgodny ze schematem. Nie modyfikuj zadnych plikow — to read-only bootstrap.`
 }
@@ -537,21 +612,20 @@ Nie modyfikuj plikow i nie commituj. Zwroc {wynik, sha, komenda, bledy}.`
 
 function warmupPrompt(sciezka) {
   return `Jestes rozgrzewka cache testowego pipeline'u dev-autopilot (folder zadania: ${sciezka}).
-CEL: zbudowac cache transformacji vitest (node_modules/.vite / optimizeDeps) PRZED fazami implementacji,
+CEL: zbudowac cache transformacji runnera testow PRZED fazami implementacji,
 zeby zaden pozniejszy agent nie trafil na zimny, milczacy bieg transform/prebundle.
 ${BLOK_DLUGIE_KOMENDY}
 
-1. Wykryj runner: przeczytaj package.json. Rozgrzewka dotyczy WYLACZNIE vitest. Brak vitest
-   (inny runner lub brak testow) -> zwroc {status:"zbedne", detal:"<powod>"} i ZAKONCZ.
-2. Wybierz JEDEN test komponentu z najciezszym setupem: szukaj *.test.tsx importujacego
-   komponenty React (src/components/, src/features/, src/pages/ — transform JSX + jsdom + ciezkie
-   zaleznosci sa najdrozsze). Jesli W CALYM repo nie ma zadnego testu komponentu
-   (projekt greenfield): utworz TYMCZASOWY plik .autopilot-warmup.test.tsx w katalogu testowym
-   projektu z trywialnym renderem <div>warmup</div> (przez @testing-library/react) i 1 asercja — to JEDYNY
-   wyjatek od zakazu modyfikacji plikow; USUN go w kroku 5.
+Runner, plik testu i komende biegu tego stacku podaje .claude/stack/walidacja.md, sekcja „Rozgrzewka cache” —
+przeczytaj ja przed krokiem 1.
+1. Wykryj runner: przeczytaj package.json. Rozgrzewka dotyczy WYLACZNIE runnera z sekcji „Rozgrzewka cache”. Brak tego
+   runnera (inny runner lub brak testow) -> zwroc {status:"zbedne", detal:"<powod>"} i ZAKONCZ.
+2. Wybierz JEDEN test z najciezszym setupem wg sekcji „Rozgrzewka cache”. Jesli W CALYM repo nie ma zadnego takiego testu
+   (projekt greenfield): utworz TYMCZASOWY test wg tej sekcji — to JEDYNY wyjatek od zakazu modyfikacji plikow;
+   USUN go w kroku 5.
 3. BIEG ZIMNY — OBOWIAZKOWO przez tlo (komenda moze milczec dlugo na zimnym cache, foreground NIE dokonczy):
-   uruchom \`<pm> vitest run <plik> --reporter=dot > /tmp/autopilot-warmup.log 2>&1\` przez Bash
-   z run_in_background (pm z lockfile: bun.lockb->bunx, pnpm->pnpm, yarn->yarn, npm->npx).
+   uruchom komende biegu z sekcji „Rozgrzewka cache” z przekierowaniem \`> /tmp/autopilot-warmup.log 2>&1\` przez Bash
+   z run_in_background.
    POLLUJ co ~45-60s: \`tail -5 /tmp/autopilot-warmup.log\` + sprawdzenie czy proces zyje.
    Czekaj do zakonczenia (budzet ~25 min). Zanotuj laczny czas jako czasZimnySek.
    WYNIK testu (pass/fail asercji) jest NIEISTOTNY — liczy sie ukonczenie procesu (= zapis cache).
@@ -564,17 +638,22 @@ ${BLOK_DLUGIE_KOMENDY}
 Poza wyjatkiem z kroku 2 NIE modyfikuj zadnych plikow. Zwroc {status, detal, czasZimnySek, czasKontrolnySek}.`
 }
 
+// Naprawa, gdy skrypt startu nie zwrocil wyniku. Wskazuje `start`, nie `sprawdz`: tylko start przechodzi krok stacku przed
+// serwerem (Expo: urzadzenie i swiezosc dev-clienta), a `sprawdz` przy starym dev-cliencie odpowiada „gotowe” (pilot Nawykometr, run 2).
+const NAPRAWA_ZAPASOWA_STARTU = (sciezka) => `Uruchom recznie: node .claude/scripts/e2e/e2e.mjs start --zadanie ${sciezka} (pole naprawa w ostatniej linii stdout; po udanym starcie zatrzymaj serwer: node .claude/scripts/e2e/e2e.mjs stop)`
+
 // Repo bez aplikacji (projekt od zera, P17) skrypt rozpoznaje sam i zwraca status odroczone zamiast STOP-u.
 function e2eStartPrompt(sciezka) {
   return `Uruchom w korzeniu repo dokladnie jedno polecenie i przepisz jego wynik:
 \`node .claude/scripts/e2e/e2e.mjs start --zadanie ${sciezka}\`
 Narzedzie Bash wywolaj z timeout 600000 (start serwera czeka do 500 s) i uruchom polecenie jeden raz: powtorka postawilaby
 drugi serwer obok pierwszego. Skrypt sprawdza, czy zadanie potrzebuje przegladarki, sprawdza .env.e2e i uruchamia serwer aplikacji
-w tle. Kod wyjscia 0 albo 1 to wynik (STOP liczy orkiestrator): ostatnia linia stdout to JSON — zwroc jego pola 1:1. Kod 3
-(JSON z polem "wyjatek") albo brak JSON-a: status "niepowodzenie", bledy = [tresc wyjatku albo ostatnie linie wyjscia],
-detal = to samo, naprawa = "Uruchom recznie: node .claude/scripts/e2e/e2e.mjs sprawdz --zadanie ${sciezka}", scenariusze 0,
-figmaScreens false, envE2e i bazaE2e false, serwer "brak", url i log null. Plikow repo nie zmieniasz (poza zapisem stanu,
-jesli polecenie go zawiera).`
+w tle. Kod wyjscia 0 albo 1 to wynik (STOP liczy orkiestrator): ostatnia linia stdout to JSON — zwroc jego pola 1:1, a cala
+te linie bez zmian w polu stdout (orkiestrator czyta z niej pola skryptu, wiec pole naprawa przy kodzie 1 pochodzi ze skryptu,
+nie od ciebie). Kod 3 (JSON z polem "wyjatek") albo brak JSON-a: status "niepowodzenie", bledy = [tresc wyjatku albo ostatnie
+linie wyjscia], detal = to samo, naprawa = "${NAPRAWA_ZAPASOWA_STARTU(sciezka)}", scenariusze 0,
+figmaScreens false, envE2e i bazaE2e false, serwer "brak", url i log null, stdout = ostatnia linia stdout albo null. Plikow
+repo nie zmieniasz (poza zapisem stanu, jesli polecenie go zawiera).`
 }
 
 function e2eRestartPrompt(sciezka, numerFazy) {
@@ -594,15 +673,16 @@ ${BLOK_DLUGIE_KOMENDY}
 
 1. Wczytaj SUPABASE_E2E_DB_URL i SUPABASE_E2E_SERVICE_ROLE_KEY z .env.e2e (do uzycia, nie do logu).
 2. MIGRACJE — najpierw \`node .claude/scripts/e2e/e2e.mjs suma\`: kod 1 = migracja z sumy zmieniona albo usunieta ->
-   status "niepowodzenie" z trafieniami w detal, bez db push (zmieniona wypchnieta migracja nie trafia do bazy e2e). Potem realny apply: \`supabase db push --db-url "$SUPABASE_E2E_DB_URL" --include-all\`
-   (non-interactive: dodaj --yes jesli CLI wspiera, inaczej \`echo Y |\`). To pierwsza PRAWDZIWA
+   status "niepowodzenie" z trafieniami w detal, bez db push (zmieniona wypchnieta migracja nie trafia do bazy e2e). Potem realny apply: \`supabase db push --db-url "$SUPABASE_E2E_DB_URL" --include-all --yes\`
+   (\`--yes\` obowiazkowe: CLI 3 bez terminala odrzuca zmiane hostowanej bazy bez niego, odpowiedz podana potokiem nic nie potwierdza; w v2 to ta sama flaga globalna). To pierwsza PRAWDZIWA
    weryfikacja SQL migracji w pipeline (testy migracji w repo to regex na pliku). Blad SQL ->
    status "niepowodzenie" z pelna trescia bledu w detal — to moze byc DEFEKT KODU migracji, nie infra.
-3. SEED: znajdz seedy powiazane z flow tej fazy — pliki *-seed.sql w e2e/seeds/. Zrodla nazw flow/seedow
+3. SEED: znajdz seedy powiazane z flow tej fazy — pliki *-seed.sql w katalogu seedow stacku (\`e2e.katalogSeedow\`
+   w .claude/stack/profil.json, dalej <seedy>). Zrodla nazw flow/seedow
    fazy ${numerFazy} w ${sciezka}/*-zadania.md (WSZYSTKIE, nie tylko "Weryfikacja:"): (a) kazda linia z markerem
    [E2E] (prefiks Test: i Weryfikacja:) — identyfikator flow (pierwszy backtick w linii) i ewentualne jawne
-   "(seed: e2e/seeds/<x>-seed.sql)"; (b) checkboxy implementacyjne "Stwórz (e2e seed):" tej fazy (niosa dokladne
-   sciezki); (c) fallback: kazdy e2e/seeds/*-seed.sql dodany lub zmieniony w commitach tej fazy.
+   "(seed: <seedy>/<x>-seed.sql)"; (b) checkboxy implementacyjne "Stwórz (e2e seed):" tej fazy (niosa dokladne
+   sciezki); (c) fallback: kazdy <seedy>/*-seed.sql dodany lub zmieniony w commitach tej fazy.
    Jawny "(seed: …)" WYGRYWA (scenariusz moze uzywac cudzego seeda); konwencje <flow>-seed.sql dobieraj
    po identyfikatorze flow tylko gdy linia nie wskazuje seeda jawnie. Aplikuj kazdy
    WYLACZNIE przez \`psql "$SUPABASE_E2E_DB_URL" -v ON_ERROR_STOP=1 -f <plik>\`.
@@ -682,9 +762,9 @@ KLASYFIKUJ kazdy finding przed naprawa:
 - Typ KOD (blad implementacji/security/perf/architektury): napraw kod -> uruchom unit testy -> odznacz checkbox.
 - Typ TEST (brakujacy test): NIE ruszaj kodu produkcyjnego, napisz test (min 1 asercja, nie assertion-free)
   zgodnie z planem w docs/plans/ -> uruchom -> odznacz.
-- Typ E2E (weryfikacja E2E): napraw przyczyne (takze: NAPISZ brakujacy seed e2e/seeds/<flow>-seed.sql wg IU,
-  gdy finding mowi "brak seeda") -> re-uruchom scenariusz w przegladarce (agent-browser: open URL, snapshot,
-  click, screenshot; przed odegraniem zaaplikuj seed flow przez psql na "$SUPABASE_E2E_DB_URL") -> odznacz
+- Typ E2E (weryfikacja E2E): napraw przyczyne (takze: NAPISZ brakujacy seed <flow>-seed.sql w katalogu \`e2e.katalogSeedow\` z .claude/stack/profil.json wg IU,
+  gdy finding mowi "brak seeda") -> re-uruchom scenariusz narzedziem jazdy wg .claude/stack/fix-e2e.md, sekcja
+  „Ponowne odegranie scenariusza” (przed odegraniem zaaplikuj seed flow przez psql na "$SUPABASE_E2E_DB_URL") -> odznacz
   DOPIERO po PASS (nie na "naprawilem kod"). Zrodlowy checkbox identyfikuj TOLERANCYJNIE: NAJPIERW po
   identyfikatorze flow (pierwszy backtick w linii = ten z linii "checkbox:" opisu findingu), FALLBACK po tresci
   po normalizacji (bez markera, bez suffixow) dla linii bez identyfikatora — nie po literalnym "[E2E]".
@@ -711,12 +791,21 @@ wyglad docelowy bierzesz z opisu ekranu w planie tego zadania. Katalog makiet = 
 (\`grep -m1 'SPEC.md' ${sciezka}/*-plan.md\`); opis ekranu = \`<katalog>/ekrany/<ekran>.md\` (wymiary, odstepy, kolory, tokeny,
 teksty), a bez tego pliku — sekcja ekranu w \`<katalog>/SPEC.md\` (\`grep -n '<ekran>'\`, potem \`sed -n\`). PNG makiety i zrzutu
 podajesz w raporcie tylko jako sciezke i nie otwierasz ich narzedziem Read: obraz zostaje w kontekscie kazdej kolejnej tury
-(rzad 1–3 tys. tokenow na obraz), a opis ekranu ma te same wymiary i teksty. Poprawke sprawdzasz w aplikacji bez zrzutu:
-\`agent-browser snapshot -i\` (elementy i teksty) i \`agent-browser get box <ref>\` / \`get styles <ref>\` (wymiary, kolory).
+(rzad 1–3 tys. tokenow na obraz), a opis ekranu ma te same wymiary i teksty. Poprawke sprawdzasz w aplikacji bez zrzutu
+wg .claude/stack/fix-e2e.md, sekcja „Sprawdzenie poprawki wizualnej” (elementy, teksty, wymiary, kolory).
 
-ZAKAZ TEST-WEAKENINGU (twardy): NIE modyfikuj istniejacych testow ani asercji zeby przeszly —
-napraw IMPLEMENTACJE. Mozesz testy DODAWAC. Oslabienie/usuniecie asercji = niedopuszczalne;
-walidacja koncowa audytuje git diff testow w commitach fix i zglosi kazda taka zmiane.
+ZAKAZ TEST-WEAKENINGU (twardy): NIE oslabiaj asercji zachowania, zeby test przeszedl — napraw IMPLEMENTACJE. Mozesz testy
+DODAWAC. Oslabienie/usuniecie asercji = niedopuszczalne; walidacja koncowa audytuje git diff testow fixa i zglosi kazda taka zmiane.
+Dozwolone, z uzasadnieniem w commicie: atrape odtwarzajaca sekwencje wywolan przepisujesz, gdy finding wymaga zmiany tej sekwencji
+(aa-exam: P2 zostal nienaprawiony, bo atrapa znala dokladne 4 zapytania); test opisujacy zachowanie, ktore finding kaze zmienic.
+
+GRANICE PLANU: finding, ktorego naprawa przekracza sekcje „Granice zakresu” planu, dodaje zaleznosc albo runner (npm install) albo zmienia
+zachowanie dla uzytkownika w sposob, ktorego nie ma w planie, NIE jest do automatycznej naprawy: zostaw kod, wpisz do nienaprawione[]
+z prefiksem "OPERATOR: <plik:linia> — <co trzeba rozstrzygnac>". Do known-issues jej nie dopisujesz i nie liczysz jej w nierozwiazaneP2:
+orkiestrator zapisuje ja w sekcji "## Decyzje operatora" pliku known-issues, skad czyta ja operator. Zmiany bez findingu kontrola diffu cofa,
+wiec ich nie dokladaj (aa-exam: oslabiony limit magic-linkow, usuniete zdarzenie Sentry).
+Komendy walidacji, ktorych nie da sie uruchomic przez srodowisko agenta (sandbox blokuje Dockera albo port, brak uslugi), to nie FAIL:
+zwroc walidacja "NIE-URUCHOMIONO" z walidacjaPrzyczyna (co zablokowalo, ktore komendy zostaly), zacommituj zmiany jak zwykle. FAIL oznacza, ze kod albo test padl.
 
 ${blokZwinieciaDoPoprawy(sciezka, numerFazy)}
 
@@ -872,7 +961,7 @@ function pozycjeKontroliFixa(kontrola) {
   return [...zList, ...zBramek]
 }
 
-function kontrolaFixaPrompt(sciezka, numerFazy, commity, findingi) {
+function kontrolaFixaPrompt(sciezka, numerFazy, commity, findingi, zastrzezone = []) {
   const p1 = findingi.filter((f) => f.severity === 'P1').map((f) => f.plik)
   const worktree = `/tmp/kontrola-fixa-faza-${numerFazy}`
   const plikBramek = `/tmp/bramki-fix-${String(sciezka).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}-faza-${numerFazy}.json`
@@ -884,7 +973,10 @@ ${zakresFixa(numerFazy, commity)}
 
 Findingi, ktore fix naprawial (lista orkiestratora):
 ${JSON.stringify(findingi, null, 2)}
-
+${zastrzezone.length ? `
+ZASTRZEZONE DLA OPERATORA (fix celowo tego nie ruszyl; to nie sa pozycje do poprawy, nawet gdy ryzyko jest realne, opisz je tylko w sprawdzono):
+${JSON.stringify(zastrzezone, null, 2)}
+` : ''}
 Wynik kazdej listy ma pole sprawdzono: co i jaka komenda sprawdziles, takze przy zerze pozycji i gdy warunek listy
 nie zachodzi. Pozycja = {plik: "plik:linia", opis: co commity fixa zmienily albo pominely i co poprawic}. Problemy kodu
 sprzed fixa nie sa pozycjami — ocenialo je review fazy.
@@ -956,6 +1048,10 @@ Zasady wg pola zrodlo:
 - bramki: napraw trafienie w kodzie wg reguly; edycja wypchnietej migracji = przywroc plik z rodzica najstarszego
   commita fixa, a zmiane schematu zapisz nowa migracja. Reguly nie wylaczasz (eslint-disable, zmiana konfiguracji).
 Testow sprzed fixa nie oslabiasz i nie zmieniasz, zeby przeszly (reguly kodu, sekcja Testowanie).
+Pozycja, ktorej zamkniecie zmienia zachowanie dla uzytkownika spoza planu albo przekracza „Granice zakresu”, zostaje niezrobiona: wpis w nienaprawione[]
+z prefiksem "OPERATOR: " (piszemy_wirale T1: odpinanie Facebooka weszlo tu bez decyzji, w konflikcie z R11).
+Komendy walidacji, ktorych nie da sie uruchomic przez srodowisko agenta (sandbox blokuje Dockera albo port, brak uslugi), to nie FAIL:
+zwroc walidacja "NIE-URUCHOMIONO" z walidacjaPrzyczyna (co zablokowalo, ktore komendy zostaly), zacommituj zmiany jak zwykle. FAIL oznacza, ze kod albo test padl.
 
 Po poprawkach: pelna walidacja (typecheck, test, build — komendy z package.json), commit
 \`fix(${sciezka.split('/').pop()}): kontrola diffu naprawczego fazy ${numerFazy}\` (temat dokladnie taki) z jawnym pathspec zmienionych plikow
@@ -986,8 +1082,8 @@ ${BLOK_DLUGIE_KOMENDY}
 
 KROK 1 — odkryj komendy (NIE zgaduj): przeczytaj package.json scripts (typecheck/lint/test/build/check),
 wykryj package manager (bun.lockb->bun, pnpm-lock->pnpm, yarn.lock->yarn, package-lock->npm).
-Brak skryptu typecheck -> sprobuj tsc --noEmit jesli jest tsconfig.json. Build: skrypt build z package.json
-(zwykle \`vite build\`). Brak skryptu build -> ustaw build="n/a".
+Brak skryptu typecheck -> sprobuj tsc --noEmit jesli jest tsconfig.json. Build: krok build wg .claude/stack/walidacja.md,
+sekcja „Runner testów i build”. Brak kroku build wg tej sekcji -> ustaw build="n/a".
 
 KROK 2 — uruchom w kolejnosci: typecheck -> lint (jesli jest) -> test (pelny suite, wg BLOKU
 DLUGICH KOMEND: tlo + polling; flake infra obsluz wg procedury z bloku i DOKONCZ lancuch) -> build.
@@ -996,11 +1092,10 @@ wynik kazdego w detalu testu (kopia zasady w BLOK_KOMEND_PROJEKTU dev-pr-wf.js).
 Zatrzymaj sie dopiero na REALNYM FAIL (flake infra PASS-w-izolacji nie jest FAIL).
 
 KROK 3 — AUDYT TESTOW PO FIXACH: commity fixa tego zadania wylacznie z \`${komendaCommitowFixa(sciezka)}\`
-(tematy fixa i kontroli diffu naprawczego; prefiks \`fix(\` maja tez commity implementacji — te nie sa fixem). Dla KAZDEGO
-z nich osobno \`git show --format= <sha> -- '*.test.*' '*.spec.*'\` (nie diff zakresu: miedzy commitami fixa leza commity
-implementacji) — szukaj ZMIAN W ISTNIEJACYCH asercjach/testach (usuniecie testu, oslabienie expect, zmiana oczekiwanej
-wartosci). Nowe testy sa OK. Pusta lista commitow = testyZmodyfikowane: []. Kazda modyfikacje istniejacego testu wpisz
-do testyZmodyfikowane[] (to sygnal test-weakeningu do raportu, nie auto-FAIL).
+(tematy fixa i kontroli diffu naprawczego; prefiks \`fix(\` maja tez commity implementacji — te nie sa fixem). Pogrupuj je po fazie (koncowka tematu „fazy N”).
+Dla kazdej fazy diff NETTO testow: \`git diff <najstarszy commit fixa fazy>^ <najnowszy commit fixa fazy> -- '*.test.*' '*.spec.*'\` (zmiana cofnieta przez kontrole diffu znika,
+aa-exam: fad2ed6 i bc36900 wygladaly jak oslabienie). Szukaj ZMIAN W ISTNIEJACYCH testach. Nowe testy sa OK. Pusta lista commitow = testyZmodyfikowane: [].
+Kazda zmiane wpisz do testyZmodyfikowane[] jako "<plik> — asercja: <co oslabiono lub usunieto>" albo "<plik> — atrapa/setup: <co przepisano>" (sygnal do raportu, nie auto-FAIL).
 
 KROK 4 — jesli REALNY FAIL i potrafisz naprawic prosty problem (import, typ) — napraw, commituj,
 uruchom ponownie. Jak nie potrafisz — zapisz liste bledow z lokalizacjami i ustaw wynik=FAIL,
@@ -1035,6 +1130,9 @@ co pisal fix w swojej fazie): przeczytaj wskazany plik/flow i rozstrzygnij, czy 
 - Zamkniety (naprawiony pozniejsza faza, fixem innego findingu albo recznie przez operatora) -> PRZENIES go
   na koniec pliku, do sekcji "## Zamkniete", z jednolinijkowa adnotacja CZYM zostal zamkniety
   (commit / faza / "operator recznie"). NIE kasuj wpisow — historia problemu bywa cenniejsza niz sam wpis.
+Sekcja "## Decyzje operatora" jest poza tym przegladem: jej wierszy nie oceniasz, nie zmieniasz i nie przenosisz do "## Zamkniete"
+(decyzje zamyka operator, nie stan kodu). Przepisz je 1:1 do pola decyzjeOtwarte, kazdy wiersz jako osobny element bez "- " na poczatku;
+brak sekcji albo pusta sekcja = pusta lista. Raport runu bierze decyzje z tego pola, wiec obejmuje tez fazy sprzed tego runu.
 Liczbe przeniesionych wpisow zwroc w polu knownIssuesZamkniete (NIE w bledy[] — to pole jest dla realnych
 FAIL-i z krokow 4/5 i mieszanie tam informacji higienicznej grozi tym, ze ustawisz wynik=FAIL bez powodu).
 COMMIT (obowiazkowy, gdy cokolwiek zmieniles w known-issues.md): \`git add <sciezka known-issues.md> &&
@@ -1055,12 +1153,14 @@ Zwroc obiekt zgodny ze schematem ValidationResult.`
 // Efort kazdego agent() jest jawny w opcjach (tabela D6, pilnuje __tests__/klasy-rol.test.mjs); haiku bez efortu.
 
 function policzFindingi(findings) {
-  const istotne = (findings || []).filter((f) => f.typ !== 'OPERATOR')
+  const wszystkie = findings || []
+  const istotne = wszystkie.filter((f) => f.typ !== 'OPERATOR' && f.typ !== 'DECYZJA')
   return {
     p1: istotne.filter((f) => f.severity === 'P1').length,
     p2: istotne.filter((f) => f.severity === 'P2').length,
     p3: istotne.filter((f) => f.severity === 'P3').length,
-    operator: (findings || []).length - istotne.length,
+    operator: wszystkie.filter((f) => f.typ === 'OPERATOR').length,
+    decyzje: wszystkie.filter((f) => f.typ === 'DECYZJA').length,
   }
 }
 
@@ -1068,9 +1168,10 @@ function policzFindingi(findings) {
 // a kazda zmiana w kodzie to nowa powierzchnia dla defektow urodzonych w fixie — po fixie nie ma re-review. P3 zapisuje
 // scribe do known-issues (sekcja "## P3 faza N"), skad ida do opisu PR i bota.
 // OPERATOR zostaje poza fixem — to warunki srodowiskowe, ida do "## Operator checklist faza N" i smoke'u operatora.
+// DECYZJA (punkt 40) tez: naprawa wykracza poza plan, scribe review zapisuje ja w sekcji decyzji known-issues.
 function otwartePoReview(findings) {
   return (findings || [])
-    .filter((f) => f.typ !== 'OPERATOR' && (f.severity === 'P1' || f.severity === 'P2'))
+    .filter((f) => f.typ !== 'OPERATOR' && f.typ !== 'DECYZJA' && (f.severity === 'P1' || f.severity === 'P2'))
     .map((f) => ({ severity: f.severity, typ: f.typ, plik: f.plik, opis: f.opis }))
 }
 
@@ -1122,7 +1223,8 @@ Zwroc zapisano=true, gdy wszystkie wiersze sa w pliku (dopisane teraz albo juz b
 // odpadaja (tester wystawi nowe), reszta wraca na liste oznaczona jako przeniesiona.
 function polaczFindingiPoPowtorce(nowe, poprzednie) {
   const swieze = nowe || []
-  const doPrzeniesienia = (poprzednie || []).filter((f) => f.typ !== 'E2E')
+  // DECYZJA z przerwanego podejscia jest juz w sekcji decyzji known-issues; przeniesiona z dopiskiem dalaby tam drugi wiersz.
+  const doPrzeniesienia = (poprzednie || []).filter((f) => f.typ !== 'E2E' && f.typ !== 'DECYZJA')
   if (!doPrzeniesienia.length) return swieze
 
   // Dedup po pliku ORAZ tresci: w jednym pliku bywa wiele osobnych defektow, wiec sam plik to za
@@ -1157,8 +1259,11 @@ function sciezkiZmian(linie) {
   return linie.flatMap((l) => l.slice(3).split(' -> ')).map((s) => s.replace(/^"(.*)"$/, '$1'))
 }
 
+// Punkt 55 (36): komenda dla operatora niesie zasade osobnej wiadomosci — wiadomosc startowa dostaje kazdy agent runu.
+// Zasada stoi przed komenda (walidacja 51–55, punkt 61): dopisek w nawiasie za sciezka wklejony razem z nia stawal sie
+// czescia argumentu, a komenda konczy teraz tekst naprawy i daje sie skopiowac w calosci.
 function komendaSwiezegoRunu(sciezka) {
-  return `/dev-autopilot-wf ${sciezka}`
+  return `w osobnej wiadomosci z samym poleceniem (bez warunkow i prosb): /dev-autopilot-wf ${sciezka}`
 }
 
 // Zielony start sprawdzamy przed pierwsza faza. Gdy faza ma execute=done, kod faz testuje juz domkniecie execute.
@@ -1227,7 +1332,7 @@ function decyzjaClaudeMd(decyzje, sciezka) {
   return {
     stop: {
       powod: `start: CLAUDE.md nieuzgodniony po merge'u — ${pliki.map((p) => p.plik).join(', ')} (claude_md: do-uzgodnienia)`,
-      naprawa: `\`git switch ${decyzje.glowna}\` (z remote takze \`git pull --ff-only\`), potem ${pliki.map((p) => `/dev-pr --claude-md ${p.zadanie}`).join(', ')} (albo recznie claude_md: uzgodniono i commit na ${decyzje.glowna}), wroc na galaz zadania i swiezy run: ${komendaSwiezegoRunu(sciezka)}`,
+      naprawa: `\`git switch ${decyzje.glowna}\` (z remote takze \`git pull --ff-only\`), potem ${pliki.map((p) => `/dev-pr --claude-md ${p.zadanie}`).join(', ')} (albo recznie claude_md: uzgodniono i commit na ${decyzje.glowna}), wroc na galaz zadania, wciagnij uzgodniony CLAUDE.md (\`git merge ${decyzje.glowna}\`) i swiezy run: ${komendaSwiezegoRunu(sciezka)}`,
     },
     uwaga: null,
   }
@@ -1244,6 +1349,25 @@ function decyzjaBlokeraFazy(numerFazy, blokery, sciezka) {
   return {
     powod: `Faza ${numerFazy}: nieodhaczony bloker operatora w checkliscie przygotowania — ${otwarte.map((b) => b.tresc).join('; ')}`,
     naprawa: `Wykonaj pozycje i odhacz je ([x]): ${lista}. Zacommituj checkliste: \`git add ${blokery.checklista} && git commit -m "docs: przygotowanie operatora przed faza ${numerFazy}"\`, potem swiezy run (te same args, BEZ resumeFromRunId): ${komendaSwiezegoRunu(sciezka)}`,
+  }
+}
+
+// Przeglad spojnosci planu (weryfikacja partii 26–45, punkt 53, decyzja 3 planu poprawek): bootstrap bral tylko blokery, wiec
+// plan bez aktualnego przegladu szedl do runu. Swieze zadanie (zadna faza nie zbudowana ani zaczeta) bez waznego przegladu = STOP
+// na starcie; zadanie w toku (np. zaplanowane przed ta bramka) dostaje tylko uwage — STOP zatrzymalby je bez potrzeby.
+// Brak pola (starszy plan.mjs w projekcie) = brak kontroli. Przeglad zamkniety bez czytania fazy za zgoda operatora (ok z powodem
+// „OK z zastrzezeniem: …”, analiza vibersi audyt-paczki-1-2) nie zatrzymuje runu, ale idzie do wyniku jako uwaga.
+function decyzjaSpojnosci(fazy, spojnosc, sciezka) {
+  if (spojnosc && spojnosc.ok === true && spojnosc.powod) return { stop: null, uwaga: `przeglad spojnosci planu: ${spojnosc.powod}` }
+  if (!spojnosc || spojnosc.ok !== false) return { stop: null, uwaga: null }
+  const wToku = fazy.some((f) => f.execute === 'done' || (Array.isArray(f.iuUkonczone) && f.iuUkonczone.length > 0))
+  if (wToku) return { stop: null, uwaga: `przeglad spojnosci planu nieaktualny, zadanie w toku — run idzie dalej: ${spojnosc.powod}` }
+  return {
+    stop: {
+      powod: `start: przeglad spojnosci planu — ${spojnosc.powod}`,
+      naprawa: `/dev-plan krok 6.2b (przeglad spojnosci), potem swiezy run: ${komendaSwiezegoRunu(sciezka)}`,
+    },
+    uwaga: null,
   }
 }
 
@@ -1288,6 +1412,17 @@ function jsonZeStdout(tekst) {
   }
 }
 
+// Pola startu ze skryptu wygrywaja z przepisaniem agenta (pilot Nawykometr, run 2: agent podmienil `naprawa` skryptu na tekst
+// zapasowy i STOP bramki natywnej stracil komende przebudowy). Linia nieczytelna, z wyjatkiem albo z nieznanym statusem: pola agenta.
+const POLA_STARTU = ['status', 'scenariusze', 'figmaScreens', 'envE2e', 'bazaE2e', 'serwer', 'url', 'log', 'bledy', 'detal', 'naprawa']
+const STATUSY_STARTU = ['pominieto', 'brak-srodowiska', 'niepowodzenie', 'gotowe', 'odroczone']
+function startZeSkryptu(wynik) {
+  if (!wynik) return wynik
+  const s = jsonZeStdout(wynik.stdout)
+  if (!s || 'wyjatek' in s || !STATUSY_STARTU.includes(String(s.status))) return wynik
+  return { ...wynik, ...Object.fromEntries(POLA_STARTU.filter((p) => s[p] !== undefined).map((p) => [p, s[p]])) }
+}
+
 // Restart serwera przed testerem fazy (P17), wynik `e2e.mjs restart`: gotowe -> przegladarka w tej fazie; pominieto -> faza
 // bez scenariuszy i makiet; niepowodzenie -> 'martwe' w tej fazie, a ogon logu idzie do review (serwer polozony kodem fazy to
 // defekt do fixa, nie awaria srodowiska). Do konca runu tylko brak odpowiedzi w limicie startu: kazda nastepna proba to znowu
@@ -1301,8 +1436,22 @@ function srodowiskoPoRestarcie(stdout) {
   const obcy = Boolean(w) && w.serwer === 'obcy'
   if (w && w.status === 'gotowe') return { srodowisko: 'gotowe', trwale: false, nasz, obcy, detal }
   if (w && w.status === 'pominieto') return { srodowisko: 'pominieto', trwale: false, nasz, obcy, detal }
-  if (w && w.status === 'niepowodzenie') return { srodowisko: 'martwe', trwale: !obcy && /nie odpowiada po \d+ s/.test(detal), nasz, obcy, detal: obcy && w.naprawa ? `${detal}. ${w.naprawa}` : detal, przyczyna: obcy ? detal : null }
+  if (w && w.status === 'niepowodzenie') {
+    // Krok stacku przed serwerem (Expo: urzadzenie, plik env) padl jeszcze przed startem: jak przy obcym serwerze przyczyna poza kodem fazy.
+    const pozaKodem = obcy || w.krokStacku === true
+    return { srodowisko: 'martwe', trwale: !pozaKodem && /nie odpowiada po \d+ s/.test(detal), nasz, obcy, detal: pozaKodem && w.naprawa ? `${detal}. ${w.naprawa}` : detal, przyczyna: pozaKodem ? detal : null, przebudowa: w.przebudowa === true ? { detal, naprawa: String(w.naprawa || '') } : null }
+  }
   return { srodowisko: null, trwale: false, nasz, obcy, detal }
+}
+
+// Bramka po fazie (`.claude/stack/po-fazie.md`, sekcja „Przebudowa”): faza zmienila warstwe natywna, a restart serwera tego nie usunie.
+// STOP przed testerem, zamiast SKIP-ow w tej i kazdej nastepnej fazie. Execute jest juz zapisany, wiec swiezy run wchodzi prosto w review.
+function decyzjaPrzebudowy(po, numerFazy, sciezka) {
+  if (!po.przebudowa) return null
+  return {
+    powod: `Faza ${numerFazy}: ${po.przebudowa.detal}. Tester padlby na brakujacym module natywnym w tej i kazdej nastepnej fazie.`,
+    naprawa: `${po.przebudowa.naprawa} Opis: .claude/stack/po-fazie.md, sekcja „Przebudowa”. Sprawdzenie: node .claude/scripts/e2e/e2e.mjs restart --zadanie ${sciezka} --faza ${numerFazy}. Potem swiezy run (te same args, BEZ resumeFromRunId): execute tej fazy jest zapisany jako done, wiec run wejdzie prosto w review.`,
+  }
 }
 
 // Advisors bazy e2e po db-sync (P17): JSON `e2e.mjs advisors` od agenta -> wejscie security w review. Pola walidowane, bo
@@ -1320,6 +1469,36 @@ function advisorsZWyniku(tekst) {
 // (vibersi: brak vite.config.ts przy starcie) to najczestsza przyczyna blokera i restart ja usuwa.
 function srodowiskoPoReview(srodowisko, review) {
   return review && review.blokerSrodowiska && review.blokerSrodowiska.wykryty ? 'martwe' : srodowisko
+}
+
+// Sygnatury blokera srodowiska stacku (D12) z JSON-u `e2e.mjs restart` (adapter): tylko wpisy z wzorcem, klasa i znana polityka
+// — review-wf kompiluje je i sprawdza przed sygnaturami rdzenia. Brak albo nieczytelny wynik = [] (zostaja sygnatury rdzenia).
+function sygnaturyZRestartu(stdout) {
+  const w = jsonZeStdout(stdout)
+  const lista = w && Array.isArray(w.sygnaturyBlokera) ? w.sygnaturyBlokera : []
+  return lista.filter((s) => s && typeof s === 'object' && typeof s.wzorzec === 'string' && typeof s.klasa === 'string'
+    && ['manual-restart', 'stop-rebuild', 'stop-srodowisko'].includes(s.polityka))
+}
+
+// Bloker z polityka stop-rebuild (D12, mobile: brak modulu natywnego, entitlements): restart serwera go nie usunie, a faza
+// na zepsutej binarce dalaby SKIP-y w kazdej nastepnej. STOP z naprawa adaptera; review zostaje pending, linie [E2E] bez zmian
+// (scribe ich nie ksiegowal) — swiezy run po przebudowie powtarza review fazy z testerem.
+function decyzjaBlokeraSrodowiska(review, numerFazy, sciezka) {
+  const b = review && review.blokerSrodowiska
+  if (!b || !b.wykryty) return null
+  if (b.polityka === 'stop-rebuild') {
+    return {
+      powod: `Faza ${numerFazy}: srodowisko E2E wymaga przebudowy (${b.klasa}): "${b.dowod}". Review pozostaje pending, linie [E2E] bez zmian.`,
+      naprawa: `${b.naprawa} Po przebudowie swiezy run (te same args, BEZ resumeFromRunId): ${komendaSwiezegoRunu(sciezka)}`,
+    }
+  }
+  // Polityka stop-srodowisko (seed nie wszedl na baze e2e): scenariusz bez danych nie idzie po cichu na [Manual] — operator
+  // naprawia srodowisko, a swiezy run powtarza review fazy z testerem (pilot Nawykometr, run 1: archiwum przy 0 PASS).
+  if (b.polityka !== 'stop-srodowisko') return null
+  return {
+    powod: `Faza ${numerFazy}: srodowisko E2E wymaga naprawy (${b.klasa}): "${b.dowod}". Review pozostaje pending, linie [E2E] bez zmian.`,
+    naprawa: `${b.naprawa} Po naprawie swiezy run (te same args, BEZ resumeFromRunId): ${komendaSwiezegoRunu(sciezka)}`,
+  }
 }
 
 // Agent haiku wpisal raz Co-Authored-By w druga linie tematu (commit 2c97286, przeglad runow 19.09) — stopka bez pustej linii.
@@ -1346,6 +1525,9 @@ if (!sciezka) {
 // harnessu i transkryptow — workflow nie wola agenta telemetrii i nie liczy tokenow z budzetu runu (tylko output, ~11% kosztu).
 const historia = {}
 const raporty = []
+// Weryfikacja partii, punkt 48 (pokrewne): decyzje, ktorych zapis do known-issues sie nie udal. Log mowil „zostaja w raporcie”,
+// a nie wchodzily nigdzie; teraz ida do nastepneKroki i do wyniku runu, takze przy STOP-ie.
+const decyzjeNiezapisane = []
 let kolejka
 let stan = null
 // Stan fazy do zapisu (P7): tresc czekajaca na nastepnego agenta i tresc doklejona do jego polecenia.
@@ -1358,11 +1540,13 @@ let compound = null
 // Jedna funkcja, zeby stan i telemetria mialy IDENTYCZNY kształt niezaleznie od zrodla.
 function skrotPrzebiegu(p) {
   if (!p) return null
+  // Tryb testera E2E do szwow stacku (IU-1.2) nazywal narzedzie jazdy; stan wznowionego zadania moze miec dawne nazwy.
+  const TRYB_E2E_DAWNY = { przegladarka: 'interaktywny', 'bez-przegladarki': 'bez-interakcji' }
   return {
     pominieci: (p.pominieci || []).map((x) => (typeof x === 'string' ? x : x.key)),
     // null = przebieg ze STARSZEGO stanu, ktory tego pola nie zna (patrz METRYKI_FAZY) — konsument
     // telemetrii ma widziec brak danych, nie zgadywany tryb.
-    e2eTryb: p.e2eTryb || null,
+    e2eTryb: TRYB_E2E_DAWNY[p.e2eTryb] || p.e2eTryb || null,
     znalezione: p.znalezione,
     poDedupJs: p.poDedupJs,
     poDedupSem: p.poDedupSem,
@@ -1396,12 +1580,104 @@ function skrotPrzebiegu(p) {
   }
 }
 
+// Punkt 35 (dashboard E2, run wf_a495d97e-47b): fazy 7–11 mialy same SKIP testera w trybie interaktywnym, gate CZYSTE i wynik
+// runu OK, a raport koncowy tego nie pokazywal. Faze rozpoznajemy po poczatku statusu z review-wf (statusTesteraE2e), ktory
+// jest tez w stanie fazy (metryki.przebieg.e2eStatus). Liczba = scenariusze fazy: linia [E2E] bez wpisu testera tez nie
+// zostala odegrana, stad wieksza z liczb checkboxow i wpisow SKIP.
+const STATUS_E2E_NIE_ODEGRANO = 'nie odegrano'
+function fazyNieOdegrane(raporty) {
+  return raporty
+    .filter((r) => r && r.przebieg && typeof r.przebieg.e2eStatus === 'string' && r.przebieg.e2eStatus.startsWith(STATUS_E2E_NIE_ODEGRANO))
+    .map((r) => ({ faza: r.faza, scenariusze: Math.max(r.przebieg.e2eCheckboxy ?? 0, r.przebieg.e2eSkip ?? 0) }))
+}
+
 // Podsumowanie tury poprawkowej po kontroli diffu naprawczego (audyt 2026-09-06, N9).
 // Do tej pory do stanu i telemetrii szlo tylko {pozycje, naprawione, walidacja} — a agent poprawki
 // podaje w nienaprawione[] uzasadnienia pozycji, ktorych nie ruszyl, i orkiestrator je WYRZUCAL.
 // Dowod: oferty-online faza 5 — 61 pozycji, 55 naprawionych, walidacja PASS; commit opisuje 4 swiadome
 // wyjatki (granica zewnetrznego SDK), wiec 2 pozycje nie mialy zadnego sladu. `bezSladu` to dokladnie
 // ta luka: policzona deterministycznie, zeby PASS przy 55/61 nie udawal PASS przy 61/61.
+// Kolejnosc po autopilocie w jednym polu: raport sesji konczyl sie gotowa komenda PR, a smoke byl tylko sciezka (aa-exam, 03.11).
+function nastepneKroki({ smoke, raporty, propozycjeBramek, czesci, zadanie, decyzjeZPliku, otwarte, smokeStatus, niezapisane, nieOdegraneZeStanu }) {
+  const kroki = []
+  // Pad autora smoke'u albo calej archiwizacji (weryfikacja partii 2026-11-11, punkt 49): brak pliku nie znaczy „brak pozycji”.
+  // Raport konczyl sie wtedy komenda PR, a ostrzezenie bylo tylko w logu; pozycje „Operator checklist” i [Manual] nie trafily nigdzie.
+  const bezListy = smokeStatus === 'agent-null' || smokeStatus === 'complete-null'
+  // Punkt 40, krok 6 (punkt 45): zdanie o otwartych sprawach z otwarte.mjs (przez archiwizacje), nie ze slow modelu.
+  if (typeof otwarte === 'string' && otwarte) kroki.push(`Automat zamkniety. ${otwarte}`)
+  // Punkt 40: zrodlem decyzji jest sekcja w known-issues (odczyt walidacji koncowej), bo `raporty` nie maja faz sprzed tego runu.
+  // Bez odczytu (walidacja w poprzednim runie) zostaje lista z pamieci runu.
+  const decyzje = Array.isArray(decyzjeZPliku) ? decyzjeZPliku : raporty.flatMap((r) => r?.doDecyzjiOperatora || [])
+  // Punkt 40, krok 3: przy smoke'u raport prowadzi jedna droga. Decyzje stoja na poczatku smoke'u, a komende PR podaje koniec sesji /dev-smoke (krok 4) —
+  // lista decyzji i komenda w raporcie dawaly druga droge, z pominieciem smoke'u (aa-exam 03.11: raport konczyl sie gotowa komenda PR).
+  if (bezListy) kroki.push(`Lista smoke'u NIE powstala (${smokeStatus === 'agent-null' ? 'autor smoke\'u padl' : 'archiwizacja nie zwrocila wyniku — sprawdz docs/active/ i git status'}): pozycje „Operator checklist” i [Manual] nie zostaly przeniesione. Najpierw \`/clear\` i \`/dev-docs-complete ${zadanie}\`, potem \`/dev-smoke ${zadanie}\`. Przed smoke'em PR-a nie wysylaj.`)
+  if (smoke) kroki.push(`Smoke w nowej sesji: \`/clear\`, potem \`/dev-smoke ${zadanie}\` (checklista ${smoke}).${decyzje.length ? ` Smoke zaczyna sie od sekcji „Decyzje przed PR” (decyzji: ${decyzje.length}).` : ''} Komende PR podaje koniec sesji smoke'u; przed smoke'em PR-a nie wysylaj.`)
+  const akcje = []
+  // Punkt 55 (35): kroki liczyly „nie odegrano” z `raporty` (fazy tego runu), a log koncowy ze stanu zadania — faza z review
+  // w poprzednim runie znikala z krokow. Koniec runu podaje liste ze stanu; bez niej (wywolania sprzed tej zmiany) — z raportow.
+  const nieOdegrane = Array.isArray(nieOdegraneZeStanu) ? nieOdegraneZeStanu : fazyNieOdegrane(raporty)
+  if (nieOdegrane.length) akcje.push(`E2E nie odegrano — do odegrania recznie albo ponownie: ${nieOdegrane.map((f) => `faza ${f.faza} (scenariuszy: ${f.scenariusze})`).join(', ')}`)
+  const operator = raporty.reduce((s, r) => s + (r?.liczniki?.operator || 0), 0)
+  if (operator) akcje.push(`${operator} findingow OPERATOR w sekcjach „Operator checklist”`)
+  // Bez pliku smoke'u (brak pozycji albo pad autora) lista decyzji w raporcie jest jedynym miejscem, w ktorym operator je zobaczy.
+  if (decyzje.length && !smoke) akcje.push(`zmiany spoza planu do decyzji (${decyzje.length}, sekcja „Decyzje operatora” w known-issues): ${decyzje.join('; ')}`)
+  // Decyzje bez zapisu w known-issues (punkt 48, pokrewne): smoke ich nie pokaze, wiec raport jest jedynym ich miejscem.
+  if (Array.isArray(niezapisane) && niezapisane.length) akcje.push(`decyzje niezapisane w known-issues (${niezapisane.length}): ${niezapisane.join('; ')}`)
+  // Pozycja kontroli fixa zostawiona bez prefiksu OPERATOR: nie trafia do doDecyzjiOperatora i bez tej linii ginela w JSON-ie (pilot Nawykometr, run 3).
+  const kontrola = raporty.map((r) => ({ faza: r?.faza, ile: (r?.kontrolaFixa?.pominiete || []).filter((x) => !/^OPERATOR:/i.test(String(x).trim())).length + (r?.kontrolaFixa?.bezSladu || 0) })).filter((k) => k.ile > 0)
+  if (kontrola.length) akcje.push(`pozycje kontroli fixa bez naprawy: ${kontrola.map((k) => `faza ${k.faza} (${k.ile})`).join(', ')} — uzasadnienia w kontrolaFixa.pominiete wyniku runu`)
+  const p2 =raporty.reduce((s, r) => s + (r?.fix?.nierozwiazaneP2 || 0), 0)
+  if (p2) akcje.push(`${p2} nierozwiazanych P2 w known-issues`)
+  if (propozycjeBramek.length) akcje.push(`${propozycjeBramek.length} propozycji bramek z compoundu`)
+  if (akcje.length) kroki.push(`Akcje operatora: ${akcje.join(', ')}.`)
+  // Tryb autonomiczny bez merge'a: samo `/dev-pr` to pytanie po kazdej turze (piszemy_wirale 08.11: 5 pytan w jednej czesci),
+  // a liczba tur bez --bez-merge to merge, czesto deploy, bez pytania.
+  if (!smoke && !bezListy) kroki.push(`Po smoke'u: \`/clear\`, potem \`/dev-pr 3 --bez-merge${czesci ? ' --czesc 1' : ''}\` (zadanie ${zadanie}).`)
+  return kroki
+}
+
+// Pozycje zostawione operatorowi: fix i tura poprawkowa oznaczaja je prefiksem, a orkiestrator pilnuje, ze kontrola ich nie zawraca.
+function pozycjeOperatora(nienaprawione) {
+  return (Array.isArray(nienaprawione) ? nienaprawione : []).filter((x) => typeof x === 'string' && /^OPERATOR:/i.test(x.trim()))
+}
+
+// Punkt 40: jeden nosnik decyzji operatora. Lista z fixa i tury poprawkowej zyla tylko w pamieci runu: pozycje fixa szly do
+// known-issues jako zwykle P2 bez znacznika, pozycje tury poprawkowej nie trafialy na dysk, a swiezy run po STOP-ie gubil
+// decyzje wczesniejszych faz. Wiersz ma ten sam format co u scribe'a review (typ DECYZJA) — pilnuje decyzje-operatora.test.mjs.
+function wierszDecyzji(faza, zrodlo, pozycja) {
+  const tresc = String(pozycja).trim().replace(/^OPERATOR:\s*/i, '').replace(/\s*\n\s*/g, ' ')
+  return `- [DECYZJA · faza ${faza} · ${zrodlo}] ${tresc}`
+}
+
+function decyzjeKnownIssuesPrompt(sciezka, faza, wiersze) {
+  return `Zapisz decyzje dla operatora do ${sciezka}/known-issues.md. To pozycje fazy ${faza} do rozstrzygniecia przez operatora:
+przy znacznikach fix, tura poprawkowa i review naprawa wykracza poza plan i kod zostal bez zmian; przy znaczniku autopilot builder
+rozstrzygnal sprzecznosc zrodel planu (wybor zgodny z wyzszym zrodlem, odwracalny), a operator go potwierdza albo zmienia.
+
+Wiersze (tresc gotowa, przenies bez zmian):
+--- POCZATEK WIERSZY ---
+${wiersze.join('\n')}
+--- KONIEC WIERSZY ---
+
+1. Plik nie istnieje: utworz go z naglowkiem "${SEKCJA_DECYZJI}" i wierszami (bez linii POCZATEK/KONIEC WIERSZY).
+2. Plik istnieje, a sekcji "${SEKCJA_DECYZJI}" nie ma: wstaw ja na poczatku pliku, pod naglowkiem pierwszego poziomu (gdy jest),
+   przed pierwsza sekcja "## ". Sekcja jest: dopisz pod nia wiersze, ktorych tam nie ma (ta sama tresc po znaczniku w nawiasie
+   kwadratowym = ten sam wiersz), bez duplikatow i bez usuwania istniejacych. Naglowek ma wystapic w pliku dokladnie raz.
+3. Ta sama pozycja zapisana wczesniej jako P2 w sekcji "## Faza ${faza}" (ten sam plik:linia i ta sama sprawa): usun ja stamtad —
+   pozycja ma byc w pliku raz, w sekcji decyzji. Pozostale sekcje zostaja bez zmian.
+4. \`git add ${sciezka}/known-issues.md\` i ${instrukcjaCommita(`docs(known-issues): decyzje operatora fazy ${faza}`)}
+   Gdy plik juz mial wszystkie wiersze, nie commituj.
+Zwroc zapisano=true, gdy wszystkie wiersze sa w pliku (dopisane teraz albo juz byly), i hash commita albo null.`
+}
+
+// Agent bez dostepu do walidacji to nie zepsuty kod (piszemy_wirale T1, faza 6: sesja uruchomila te same testy, 1010/1010).
+function stopBezWalidacji(numerFazy, kto, przyczyna) {
+  return {
+    powod: `Faza ${numerFazy}: ${kto} nie mogl uruchomic walidacji (${przyczyna || 'bez przyczyny'}). Kod jest zacommitowany, ale niesprawdzony; to nie dowod, ze jest zepsuty.`,
+    naprawa: 'Uruchom w sesji typecheck, testy i build. Zielone = SWIEZY run (te same args, BEZ resumeFromRunId): naprawy sie nie powtorza, faza pojdzie dalej. Czerwone = napraw, zacommituj, potem swiezy run.',
+  }
+}
+
 function podsumujKontroleFixa(pozycje, poprawka) {
   const pominiete = Array.isArray(poprawka.nienaprawione) ? poprawka.nienaprawione.filter((x) => typeof x === 'string' && x.trim()) : []
   const naprawione = Number.isInteger(poprawka.naprawione) ? poprawka.naprawione : 0
@@ -1415,6 +1691,8 @@ function podsumujKontroleFixa(pozycje, poprawka) {
 }
 
 // Wynik sprzatania artefaktow przy STOP-ie (plan B2).
+const SEKCJA_DECYZJI = '## Decyzje operatora'
+
 const P3_KNOWN_ISSUES = {
   type: 'object',
   additionalProperties: false,
@@ -1494,6 +1772,13 @@ Nie modyfikuj plikow, nie uruchamiaj testow, nie przelaczaj brancha.`
     : await agent(polecenie, { schema: COMMIT_ARTEFAKTOW, agentType: 'klasa-mechaniczny', label: 'start:commit-zadania' })
 }
 
+// Pilot mobile W26 (run 2) i run 4: STOP celowo zostawia zywe srodowisko E2E (serwer z pliku PID, plik env klienta), ale komunikat
+// STOP-u o tym nie mowil. Operator naprawial recznie (`expo install --fix`) przy dzialajacym Metro — instalacja padla w polowie
+// i zostawila `node_modules` w stanie czesciowym. Ustawiane, gdy start albo restart fazy podniosl serwer; zerowane po env-down.
+let srodowiskoZostawione = false
+const UWAGA_SRODOWISKA = (sciezka) => ` UWAGA: srodowisko E2E dziala dalej (serwer aplikacji uruchomiony przez pipeline, plik env klienta) — swiezy run je przejmie.`
+  + ` Przed reczna naprawa, ktora instaluje paczki albo przebudowuje aplikacje, zatrzymaj je: \`node .claude/scripts/e2e/e2e.mjs stop --zadanie "${sciezka}"\`.`
+
 // Kazde zatrzymanie runu przechodzi TEDY — inaczej bramka, ktora zadziala, nie zostawia po sobie danych.
 async function stopRun(obj) {
   // try/catch, bo to wywolanie wola agenta, a najczestsza przyczyna STOP-u bywa przeciazenie API (529).
@@ -1521,9 +1806,10 @@ async function stopRun(obj) {
       powod = `${powod} UWAGA: poza katalogiem zadania zostaly niezacommitowane zmiany (${brudne.join(', ')}) — NIE tknelismy ich, ale bramka czystosci nastepnego runu na nich stanie.`
     }
   }
+  if (srodowiskoZostawione) powod = `${powod}${UWAGA_SRODOWISKA(sciezka)}`
   // Fazy domkniete w zadaniu (nie w tym runie): STOP na fazie 3 z 3 po dwoch zielonych to nie porazka calego zadania.
   const ukonczone = stan && Array.isArray(stan.fazy) ? fazyUkonczone(stan.fazy) : null
-  return { status: 'STOP', ...obj, powod, fazyUkonczone: ukonczone, artefaktyStop: artefakty }
+  return { status: 'STOP', ...obj, powod, fazyUkonczone: ukonczone, artefaktyStop: artefakty, ...poleNiezapisanych(decyzjeNiezapisane) }
 }
 
 phase('Bootstrap')
@@ -1548,6 +1834,11 @@ const claudeMd = decyzjaClaudeMd(stan.wejscie.decyzje, sciezka)
 if (claudeMd.uwaga) log(`Bramka wejscia: ${claudeMd.uwaga}`)
 if (claudeMd.stop) {
   return await stopRun({ ...claudeMd.stop, stan })
+}
+const bramkaSpojnosci = decyzjaSpojnosci(stan.fazy, stan.wejscie.blokery && stan.wejscie.blokery.spojnosc, sciezka)
+if (bramkaSpojnosci.uwaga) log(`Bramka wejscia: UWAGA — ${bramkaSpojnosci.uwaga}`)
+if (bramkaSpojnosci.stop) {
+  return await stopRun({ ...bramkaSpojnosci.stop, stan })
 }
 if (wejscie.commitZadania) {
   const commitZadania = await zacommitujKatalogZadania(`docs(${stan.nazwaZadania}): zmiany w katalogu zadania przed runem`, 'start:commit-zadania')
@@ -1623,6 +1914,22 @@ function oznaczStan() {
   stanDoZapisu = trescStanu(stan)
 }
 
+// Punkt 40: decyzje operatora ida na dysk w chwili powstania. Nieudany zapis nie zatrzymuje runu (pozycja zostaje w raporcie
+// runu), ale wychodzi w logu, bo smoke i swiezy run czytaja decyzje z pliku.
+// Zwraca true, gdy wiersze sa w pliku (albo nie bylo czego zapisac). Nieudany zapis dopisuje wiersze do decyzjeNiezapisane.
+async function zapiszDecyzje(numerFazy, zrodlo, pozycje) {
+  if (!pozycje.length) return true
+  const wiersze = pozycje.map((p) => wierszDecyzji(numerFazy, zrodlo, p))
+  const zapis = await agent(decyzjeKnownIssuesPrompt(sciezka, numerFazy, wiersze), { schema: P3_KNOWN_ISSUES, agentType: 'klasa-mechaniczny', label: `decyzje:zapis:faza-${numerFazy}` })
+  if (!zapis || !zapis.zapisano) {
+    decyzjeNiezapisane.push(...wiersze.map((w) => w.replace(/^- /, '')))
+    log(`Faza ${numerFazy}: UWAGA — ${pozycje.length} decyzji operatora (${zrodlo}) nie zapisano w ${sciezka}/known-issues.md; zostaja tylko w raporcie tego runu (nastepneKroki, decyzjeNiezapisane)`)
+    return false
+  }
+  log(`Faza ${numerFazy}: ${pozycje.length} decyzji operatora (${zrodlo}) w sekcji „Decyzje operatora” known-issues${zapis.commit ? ` (${zapis.commit})` : ''}`)
+  return true
+}
+
 function zeStanem(polecenie) {
   if (!stanDoZapisu) return polecenie
   stanDoklejony = stanDoZapisu
@@ -1655,7 +1962,10 @@ if (!e2eStart) {
   log('E2E start: agent zwrocil null — retry raz')
   e2eStart = await agent(e2eStartPrompt(sciezka), { schema: E2E_START, agentType: 'klasa-mechaniczny', label: 'e2e:start:retry', phase: 'Bootstrap' })
 }
+e2eStart = startZeSkryptu(e2eStart)
 const srodowiskoStartu = decyzjaSrodowiskaE2e(e2eStart, sciezka)
+// Takze przy STOP-ie startu: canary pada PO podniesieniu serwera (start.mjs zwraca wtedy serwer 'uruchomione').
+if (e2eStart && e2eStart.serwer === 'uruchomione') srodowiskoZostawione = true
 log(`E2E start: ${e2eStart ? `${e2eStart.status} (serwer: ${e2eStart.serwer}, scenariusze: ${e2eStart.scenariusze}) — ${e2eStart.detal}` : 'agent zwrocil null 2x'}`)
 if (srodowiskoStartu.stop) {
   return await stopRun({ ...srodowiskoStartu.stop, e2eStart, stan })
@@ -1704,6 +2014,8 @@ for (const numerFazy of kolejka) {
   let restartBlad = null
   // Obcy serwer na porcie E2E po restarcie (P19) — przyczyna trybu bez przegladarki dla testera (powod linii [Manual]).
   let przyczynaBezPrzegladarki = null
+  // Sygnatury blokera srodowiska stacku z adaptera (D12) — z JSON-u restartu do detekcji w review fazy.
+  let sygnaturyBlokera = []
   // Metryki fazy: przy resume review moze byc juz 'done' i review-wf sie NIE odpali — wtedy liczniki
   // i przebieg czytamy z faza.metryki utrwalonych w stanie (bez tego telemetria dostawala null).
   const metrykiZeStanu = faza.metryki || {}
@@ -1712,6 +2024,11 @@ for (const numerFazy of kolejka) {
   let fixInfo = null
   // Wynik kontroli diffu naprawczego (plan B5) — do raportu fazy i telemetrii.
   let kontrolaFixa = null
+  let doDecyzjiOperatora = []
+  // Weryfikacja partii, punkt 48 (pokrewne; decyzja 4 planu poprawek): decyzja autopilota to otwarta sprawa fazy jak decyzja fixa,
+  // a faza z nia miala gate CZYSTE. `exec` zyje tylko w galezi execute, wiec liczbe trzymamy tu i w stanie fazy (punkt 57):
+  // faza wznowiona od review albo po przerwanym execute bierze licznik ze stanu.
+  let decyzjeAutopilotaFazy = decyzjeAutopilotaPoExecute(faza, null)
 
   // 1) EXECUTE — tylko gdy pending (resume nigdy nie powtarza ukonczonego execute, w tym migracji).
   // Dossier fazy z domkniecia (P7) idzie do review; faza wznowiona z execute: done go nie ma — review-wf odtwarza je
@@ -1720,19 +2037,37 @@ for (const numerFazy of kolejka) {
   let dossierZExecute = null
   if (faza.execute === 'pending') {
     await zapiszZaleglyStan()
-    const exec = await workflow('dev-docs-execute-wf', { sciezka, faza: numerFazy, stanPoExecute: trescStanu(stanPoExecute(stan, numerFazy)) })
+    // Baza ze stanu (execute przerwany po czesci pracy) idzie do execute-wf: wznowienie nie liczy bramek i dossier od HEAD-u po zmianach fazy.
+    const exec = await workflow('dev-docs-execute-wf', { sciezka, faza: numerFazy, baza: faza.baza || null, iuUkonczone: faza.iuUkonczone || [], stanPoExecute: trescStanu(stanPoExecute(stan, numerFazy)) })
+    // Punkt 41, krok 6: wybory builderow przy sprzecznosci zrodel (HIERARCHIA ZRODEL) ida do known-issues zaraz po execute,
+    // takze przed STOP-em — swiezy run i smoke czytaja je z pliku, a review traktuje opisane odstepstwo jako decyzje, nie blad.
+    await zapiszDecyzje(numerFazy, 'autopilot', exec && Array.isArray(exec.decyzjeAutopilota) ? exec.decyzjeAutopilota : [])
+    decyzjeAutopilotaFazy = decyzjeAutopilotaPoExecute(faza, exec)
+    const licznikDecyzjiZmieniony = decyzjeAutopilotaFazy !== (faza.decyzjeAutopilota || 0)
+    if (licznikDecyzjiZmieniony) faza.decyzjeAutopilota = decyzjeAutopilotaFazy
     if (!exec || exec.status !== 'completed') {
+      // Baza fazy zostaje w stanie takze przy execute bez „completed”: domkniecie moglo juz zacommitowac faze (porazka bramki po
+      // commicie), a swiezy run bez bazy dalby review diff od galezi glownej (pilot Nawykometr, run 2: 585 plikow zamiast 8).
+      const bazaZExecute = Boolean(exec && exec.baza && !faza.baza)
+      if (bazaZExecute) faza.baza = exec.baza
+      // Jednostki zapisane domknieciem czesciowym (punkt 34): swiezy run pomija je i zaczyna od przerwanej.
+      const ukonczoneZExecute = Boolean(exec && Array.isArray(exec.iuUkonczone) && exec.iuUkonczone.length > (faza.iuUkonczone || []).length)
+      if (ukonczoneZExecute) faza.iuUkonczone = exec.iuUkonczone
       // Domkniecie mialo zapisac stan tylko przy completed; gdy mimo to potwierdzilo zapis, STOP nadpisuje go stanem z pamieci.
-      if (exec && exec.stanZapisany) oznaczStan()
-      return await stopRun({ powod: `execute fazy ${numerFazy} zwrocil "${exec ? exec.status : 'null'}"${exec && exec.problem ? `: ${exec.problem}` : ''}`, faza: numerFazy, exec, raporty })
+      if (bazaZExecute || ukonczoneZExecute || licznikDecyzjiZmieniony || (exec && exec.stanZapisany)) oznaczStan()
+      return await stopRun({ powod: `execute fazy ${numerFazy} zwrocil "${exec ? exec.status : 'null'}"${exec && exec.problem ? `: ${exec.problem}` : ''}${opisCzesciowego(exec)}`, faza: numerFazy, exec, raporty })
     }
     faza.execute = 'done'
-    faza.baza = exec.baza || null
+    delete faza.iuUkonczone
+    // Planner bez pracy (`poza`, faza zrobiona przed STOP-em) nie zna bazy: zostaje ta ze stanu.
+    faza.baza = exec.baza || faza.baza || null
     dossierZExecute = exec.dossier || null
     if (!zapisPotwierdzony(exec)) {
       log(`Faza ${numerFazy}: domkniecie nie potwierdzilo zapisu stanu — zapis zapasowy`)
       await zapiszStan(trescStanu(stan))
     }
+    // Domkniecie zapisalo stan sprzed execute (bez licznika decyzji tej fazy): dopisuje go nastepny agent.
+    if (licznikDecyzjiZmieniony) oznaczStan()
     log(`Faza ${numerFazy}: Execute OK (${exec.iu.length} IU)`)
   }
 
@@ -1753,12 +2088,15 @@ for (const numerFazy of kolejka) {
         restart = await agent(e2eRestartPrompt(sciezka, numerFazy), { schema: E2E_RESTART, agentType: 'klasa-mechaniczny', label: `e2e:restart:faza-${numerFazy}` })
       }
       const po = srodowiskoPoRestarcie(restart && restart.stdout)
+      const stopPrzebudowy = decyzjaPrzebudowy(po, numerFazy, sciezka)
+      if (stopPrzebudowy) return await stopRun({ ...stopPrzebudowy, faza: numerFazy, raporty })
+      sygnaturyBlokera = sygnaturyZRestartu(restart && restart.stdout)
       if (po.srodowisko) srodowiskoE2E = po.srodowisko
       if (po.srodowisko === 'gotowe') e2eBylaPrzegladarka = true
-      if (po.srodowisko === 'martwe' && po.obcy) przyczynaBezPrzegladarki = po.przyczyna
+      if (po.srodowisko === 'martwe' && po.przyczyna) przyczynaBezPrzegladarki = po.przyczyna
       else if (po.srodowisko === 'martwe') restartBlad = po.detal
       if (po.trwale) e2eTrwaleMartwe = true
-      if (po.nasz) serwerNasz = true
+      if (po.nasz) { serwerNasz = true; srodowiskoZostawione = true }
       log(`E2E restart fazy ${numerFazy}: ${po.srodowisko || 'bez zmian'} — ${po.detal}${po.trwale ? ' (serwer nie odpowiada w limicie startu — do konca runu tester bez przegladarki)' : ''}`)
     }
     // db-sync zalezy od bazy e2e, nie od serwera: migracje i advisors biegna takze w zadaniu bez scenariuszy i po awarii serwera.
@@ -1789,6 +2127,8 @@ for (const numerFazy of kolejka) {
       restartE2e: restartBlad,
       // Obcy serwer na porcie E2E (P19) — tester wpisuje te przyczyne w powod SKIP-ow; null = brak obcego serwera.
       przyczynaBezPrzegladarki,
+      // Sygnatury blokera srodowiska stacku (D12) — polityka stop-rebuild zatrzymuje run po review; [] = sygnatury rdzenia.
+      sygnaturyBlokera,
     })
     if (!review) {
       return await stopRun({ powod: `review fazy ${numerFazy} zwrocil null`, faza: numerFazy, raporty })
@@ -1801,6 +2141,12 @@ for (const numerFazy of kolejka) {
         powod: `Faza ${numerFazy}: scribe padl 2x — findingi zweryfikowane (P1/P2 w wyniku), ale raport review-faza-${numerFazy}.md nie zostal zapisany. Review pozostaje pending; odpal SWIEZY run (reviewerzy odpala sie ponownie).`,
         faza: numerFazy, findings: review.findings, raporty,
       })
+    }
+    // Bloker srodowiska z polityka stop-rebuild (D12): restart serwera nie przebuduje binarki — STOP przed zamknieciem review.
+    const stopBlokera = decyzjaBlokeraSrodowiska(review, numerFazy, sciezka)
+    if (stopBlokera) {
+      oznaczStan()
+      return await stopRun({ ...stopBlokera, faza: numerFazy, findings: review.findings, raporty })
     }
     // Awaria E2E w trakcie runu (P14, PANEL-WEJSCIE §2 pkt 6) nie zatrzymuje runu. Review-wf przeniosl juz scenariusze fazy
     // na [Manual] z powodem (skrypt ksiegowania): bloker srodowiska -> przyczyna srodowisko, pad testera -> tester-padl.
@@ -1818,7 +2164,7 @@ for (const numerFazy of kolejka) {
     if (scribeL.p1 !== liczniki.p1 || scribeL.p2 !== liczniki.p2) {
       log(`Faza ${numerFazy}: NIESPOJNOSC licznikow scribe (p1=${scribeL.p1},p2=${scribeL.p2}) vs JS (p1=${liczniki.p1},p2=${liczniki.p2}) — uzywam JS`)
     }
-    log(`Review fazy ${numerFazy}: P1=${liczniki.p1} P2=${liczniki.p2} P3=${liczniki.p3} OPERATOR=${liczniki.operator}`)
+    log(`Review fazy ${numerFazy}: P1=${liczniki.p1} P2=${liczniki.p2} P3=${liczniki.p3} OPERATOR=${liczniki.operator} DECYZJA=${liczniki.decyzje}`)
     licznikiFazy = liczniki
     przebiegFazy = review.przebieg || null
     if (przebiegFazy) {
@@ -1867,6 +2213,13 @@ for (const numerFazy of kolejka) {
       })
     }
 
+    if (fix.walidacja === 'NIE-URUCHOMIONO') {
+      // Kod jest zacommitowany, tylko niesprawdzony: pusta lista przy fix=pending to dla swiezego runu faza bez pracy (fix none), wiec naprawa sie nie powtarza.
+      faza.otwarteFindingi = []
+      oznaczStan()
+      return await stopRun({ ...stopBezWalidacji(numerFazy, 'fix', fix.walidacjaPrzyczyna), faza: numerFazy, fix, raporty })
+    }
+
     if (fix.walidacja === 'FAIL' || fix.nierozwiazaneP1 > 0) {
       // Stan NIE oznacza fix=done — resume wroci wprost do fixa z ta sama lista.
       oznaczStan()
@@ -1882,7 +2235,11 @@ for (const numerFazy of kolejka) {
     // KONTROLA DIFFU NAPRAWCZEGO (P8): jeden agent z listami K-1…K-7 katalogu A i bramkami P6 na plikach fixa,
     // zakres z hashy FixResult.commity. Pozycje liczy JS (K-6 z wynikow testow P1 — zastepuje dawny verify-fix).
     // Agent padl = faza idzie dalej bez kontroli (best-effort, jak dotad).
-    const kontrola = await agent(kontrolaFixaPrompt(sciezka, numerFazy, fix.commity, faza.otwarteFindingi), { schema: KONTROLA_FIXA, agentType: 'klasa-sceptyk', effort: 'medium', label: `fix:kontrola:faza-${numerFazy}` })
+    const zastrzezoneFixa = pozycjeOperatora(fix.nienaprawione)
+    doDecyzjiOperatora = zastrzezoneFixa
+    // Zapis od razu po fixie: STOP tury poprawkowej (walidacja FAIL albo nieuruchomiona) nie moze zgubic decyzji z fixa.
+    await zapiszDecyzje(numerFazy, 'fix', zastrzezoneFixa)
+    const kontrola = await agent(kontrolaFixaPrompt(sciezka, numerFazy, fix.commity, faza.otwarteFindingi, zastrzezoneFixa), { schema: KONTROLA_FIXA, agentType: 'klasa-sceptyk', effort: 'medium', label: `fix:kontrola:faza-${numerFazy}` })
     if (!kontrola) log(`Faza ${numerFazy}: kontrola diffu fixa zwrocila null — faza idzie dalej bez kontroli (best-effort)`)
     const doPoprawki = pozycjeKontroliFixa(kontrola)
     // JEDEN cykl poprawkowy, twardo. To kontrola wlasnej roboty pipeline'u, nie kolejna runda review —
@@ -1894,12 +2251,20 @@ for (const numerFazy of kolejka) {
         log(`Faza ${numerFazy}: tura poprawkowa zwrocila null — pozycje zostaja otwarte, faza idzie dalej (P3-klasa, nie bramka)`)
       } else {
         kontrolaFixa = podsumujKontroleFixa(doPoprawki.length, poprawka)
+        const zastrzezonePoprawki = pozycjeOperatora(poprawka.nienaprawione)
+        doDecyzjiOperatora = [...doDecyzjiOperatora, ...zastrzezonePoprawki]
+        await zapiszDecyzje(numerFazy, 'tura poprawkowa', zastrzezonePoprawki)
         log(`Faza ${numerFazy}: tura poprawkowa — naprawiono ${poprawka.naprawione}/${doPoprawki.length}, walidacja ${poprawka.walidacja}${kontrolaFixa.pominiete.length ? `, pominiete z uzasadnieniem: ${kontrolaFixa.pominiete.length}` : ''}`)
         if (kontrolaFixa.bezSladu > 0) {
           log(`Faza ${numerFazy}: UWAGA — ${kontrolaFixa.bezSladu} pozycji kontroli diffu ani nie naprawiono, ani nie uzasadniono w nienaprawione[]. Walidacja ${poprawka.walidacja} nie mowi nic o tych pozycjach; sprawdz commit "kontrola diffu naprawczego fazy ${numerFazy}".`)
         }
         // Walidacja FAIL po turze poprawkowej JEST bramka: zostawilibysmy faze z niedzialajacym typecheckiem
         // albo czerwonymi testami, a nastepna faza budowalaby na tym.
+        if (poprawka.walidacja === 'NIE-URUCHOMIONO') {
+          faza.otwarteFindingi = []
+          oznaczStan()
+          return await stopRun({ ...stopBezWalidacji(numerFazy, 'tura poprawkowa', poprawka.walidacjaPrzyczyna), faza: numerFazy, fix, poprawka, raporty })
+        }
         if (poprawka.walidacja === 'FAIL') {
           oznaczStan()
           return await stopRun({
@@ -1913,7 +2278,8 @@ for (const numerFazy of kolejka) {
       log(`Faza ${numerFazy}: kontrola diffu naprawczego czysta — zero pozycji z list K-1…K-7 i bramek na plikach fixa`)
     }
 
-    gateFazy = fix.nierozwiazaneP2 > 0 ? 'ZASTRZEZENIA' : 'CZYSTE'
+    // Decyzja operatora to otwarta sprawa fazy tak samo jak P2 w known-issues (przed punktem 40 fix liczyl ja w nierozwiazaneP2).
+    gateFazy = gateZOtwartychSpraw({ nierozwiazaneP2: fix.nierozwiazaneP2, decyzjeOperatora: doDecyzjiOperatora.length, decyzjeAutopilota: decyzjeAutopilotaFazy })
     if (fix.nierozwiazaneP2 > 0) {
       log(`Faza ${numerFazy}: GRACEFUL — ${fix.nierozwiazaneP2}x P2 do known-issues, kontynuuje`)
     }
@@ -1921,7 +2287,7 @@ for (const numerFazy of kolejka) {
     faza.otwarteFindingi = []
     oznaczStan()
   } else if (faza.fix === 'none') {
-    gateFazy = 'CZYSTE'
+    gateFazy = gateZOtwartychSpraw({ decyzjeAutopilota: decyzjeAutopilotaFazy })
   }
 
   historia[numerFazy] = cykle
@@ -1930,7 +2296,7 @@ for (const numerFazy of kolejka) {
   // strojenia progow: kogo routing pomija, ile dedup sklei, ile verify obala.
   // cykle zawsze liczba (telemetria faza.cykle); P2 zostawione przez fix sa w fix.nierozwiazaneP2 (wczesniej tekst „1 (graceful P2)” = null w telemetrii).
   raporty.push({
-    faza: numerFazy, gate: gateFazy, cykle, liczniki: licznikiFazy, fix: fixInfo, kontrolaFixa, e2eSync: e2eSync ? `${e2eSync.status}: ${e2eSync.detal}` : 'n/a', przebieg: skrotPrzebiegu(przebiegFazy),
+    faza: numerFazy, gate: gateFazy, cykle, liczniki: licznikiFazy, fix: fixInfo, kontrolaFixa, doDecyzjiOperatora, e2eSync: e2eSync ? `${e2eSync.status}: ${e2eSync.detal}` : 'n/a', przebieg: skrotPrzebiegu(przebiegFazy),
     advisors: advisorsFazy ? { status: advisorsFazy.status, bledy: advisorsFazy.bledy.length, ostrzezenia: advisorsFazy.ostrzezenia.length } : null,
   })
 }
@@ -1982,6 +2348,7 @@ if (stan.zakonczenie.walidacja === 'pending') {
   }
   stan.zakonczenie.walidacja = 'done'
   stan.walidacjaWynik = walidacja
+  stan.walidacjaTesty = walidacja.testy || null
   oznaczStan()
 }
 
@@ -1993,6 +2360,7 @@ if (serwerNasz) {
   const down = await agent(zeStanem(e2eEnvDownPrompt(sciezka)), { schema: E2E_DOWN_RESULT, agentType: 'klasa-mechaniczny', label: 'e2e:env-down' })
   await potwierdzStan(down)
   log(`E2E env-down: ${down ? `${down.posprzatano ? 'OK' : 'pominieto'} — ${down.detal}` : 'agent zwrocil null'}`)
+  if (down && down.posprzatano) srodowiskoZostawione = false
 }
 
 // Compound PRZED complete: dokumentuje solutions gdy sciezki w docs/active/ jeszcze zyja.
@@ -2289,6 +2657,9 @@ if (stan.zakonczenie.complete === 'pending') {
 
 if (uwagaIndeksu(compound, refresh)) log(uwagaIndeksu(compound, refresh))
 log(`Autopilot koniec: ${kolejka.length} faz w tym runie, ${fazyUkonczone(stan.fazy)}/${stan.fazy.length} domknietych w zadaniu (koszt runu: raport telemetrii — .claude/scripts/telemetria/raport.mjs)`)
+// Log bierze fazy ze stanu, nie z `raporty`: faza z review w poprzednim runie (STOP, potem swiezy run) nie ma raportu w tym runie.
+const e2eNieOdegrane = fazyNieOdegrane(stan.fazy.map((f) => ({ faza: f.numer, przebieg: f.metryki && f.metryki.przebieg })))
+if (e2eNieOdegrane.length) log(`UWAGA: E2E nie odegrano w ${e2eNieOdegrane.length} fazach zadania (tester interaktywny bez PASS i FAIL): ${e2eNieOdegrane.map((f) => `faza ${f.faza} — scenariuszy: ${f.scenariusze}`).join('; ')}. Gate i status runu bez zmian; scenariusze do odegrania recznie albo ponownie.`)
 
 return {
   status: 'OK',
@@ -2303,6 +2674,11 @@ return {
   archiwumCommit: (complete && complete.commit) || '',
   // Plik decyzji i rozmiar PR (P4) — UWAGA, nie STOP: operator decyduje o podziale PR-a.
   uwagiArchiwum: (complete && complete.uwagi) || [],
+  // Punkt 53: zadanie w toku z nieaktualnym przegladem spojnosci planu albo przeglad z zastrzezeniem (faza zamknieta bez
+  // czytania za zgoda operatora) — run poszedl, operator widzi uwage w wyniku.
+  uwagaSpojnosci: bramkaSpojnosci.uwaga,
+  nastepneKroki: nastepneKroki({ smoke: (complete && complete.smokeOperatora) || '', raporty, propozycjeBramek: (compound && compound.propozycjeBramek) || [], czesci: !!(complete && complete.czesciPr), zadanie: stan.nazwaZadania, decyzjeZPliku: stan.walidacjaWynik ? (stan.walidacjaWynik.decyzjeOtwarte || []) : null, otwarte: (complete && complete.otwarte) || null, smokeStatus: complete ? complete.smokeStatus : (stan.zakonczenie.complete === 'done' ? null : 'complete-null'), niezapisane: decyzjeNiezapisane, nieOdegraneZeStanu: e2eNieOdegrane }),
+  decyzjeNiezapisane,
   smokeOperatora: (complete && complete.smokeOperatora) || '',
   smokeStatus: complete ? (complete.smokeStatus || 'brak-pola') : (stan.zakonczenie.complete === 'done' ? 'done-w-poprzednim-runie' : 'complete-null'),
   archiwizacjaStatus: complete ? (complete.archiwum && complete.commit ? 'ok' : 'niedomknieta') : (stan.zakonczenie.complete === 'done' ? 'done-w-poprzednim-runie' : 'complete-null'),
@@ -2311,6 +2687,8 @@ return {
   indeks: compound && compound.indeks,
   // Szczebel kod/lint z compoundu (P10): propozycje bramek do decyzji operatora — do wdrozenia bramki ida do indeksu jak regula.
   propozycjeBramek: (compound && compound.propozycjeBramek) || [],
+  // Punkt 43: mechanizm, ktory poprawka juz wprowadzila (plik:linia) — raport podaje go jako wdrozony, bez pytania do operatora.
+  bramkiWdrozone: (compound && compound.bramkiWdrozone) || [],
   uwagaIndeksu: uwagaIndeksu(compound, refresh),
   refresh: refresh ? refresh.slownik : 'pominieto',
   // Pomiar ogrodnika (P15) — telemetria run.ogrod; null, gdy archiwizacja byla w poprzednim runie.

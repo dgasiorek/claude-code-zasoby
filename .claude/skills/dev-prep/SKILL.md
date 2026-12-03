@@ -104,7 +104,7 @@ Wykonaj **przed** pisaniem czegokolwiek. Cel: nie zamawiać rzeczy, które już 
 Tą samą regułą ścieżek co `/dev-plan` 1.6 krok A:
 
 - **Dotyka UI** — etap opisuje ekrany, komponenty, layouty, nawigację, stany widoczne dla użytkownika.
-- **Pure-data** — praca zamyka się w `src/lib/`, `src/hooks/`, `supabase/migrations/`, `supabase/functions/`, konfiguracji.
+- **Pure-data** — praca zamyka się w warstwie danych wg `.claude/stack/buildery.md`, sekcja „Ścieżki warstw”, i w konfiguracji.
 
 Ogłoś wynik jednym zdaniem. Przy **pure-data** sekcja „Makiety" nie powstaje (wpisz w niej „Etap nie dotyka UI — brak makiet do przygotowania."), pozostałe wypełniasz normalnie.
 
@@ -112,13 +112,14 @@ Ogłoś wynik jednym zdaniem. Przy **pure-data** sekcja „Makiety" nie powstaje
 
 | Co sprawdzasz | Po co |
 |---|---|
-| Istniejące route'y / strony (`src/pages/`, `src/features/*/`, router) | ekran, który już istnieje, to zamówienie na **modyfikację** z opisem różnicy — nie na nowy design |
+| Istniejące route'y / strony (katalogi wg `references/stack.md`, sekcja „Skan repo”) | ekran, który już istnieje, to zamówienie na **modyfikację** z inwentarzem obecnej wersji (2.4, pole „Dziś pokazuje”) — nie na nowy design |
 | `docs/DESIGN.md` | brak = pozycja w sekcji „Decyzje": design system nie istnieje, projektant nie ma tokenów |
 | `docs/plans/*-figma/SPEC.md` | pokrywający się feature = część makiet już sfetchowana; nie zamawiaj ich ponownie |
 | `.env.example`, `.env.local` (tylko **nazwy** zmiennych — `grep -o '^[A-Z_]*='`) | które klucze już są ustawione, a które trzeba zdobyć |
 | Checklisty wcześniejszych etapów w `docs/operator/` (nazwy wg 0.3) | co dostarczono wcześniej — nie powtarzaj; trzymaj się układu sekcji tamtych plików |
 | `docs/solutions/` | wcześniejsze wnioski o tej domenie |
-| `public/`, `src/assets/` | jakie assety już są |
+| Sprawy odłożone w smoke'u: `node .claude/scripts/smoke/otwarte.mjs` (pole `odlozone.otwarte`: etap, treść, linia w `docs/operator/odlozone.md`; pole `decyzje`: zadanie i wiersz) | operator odłożył je na później; każda otwarta trafia do sekcji „Decyzje” (2.1), żeby nie zginęła. Pole `decyzje` to decyzje poprzednich zadań, których nikt nie rozstrzygnął (smoke pominięty albo przerwany) |
+| katalogi assetów (`references/stack.md`, sekcja „Skan repo”) | jakie assety już są |
 
 **Nigdy nie czytaj ani nie cytuj wartości sekretów.** Operuj wyłącznie nazwami zmiennych — dokument trafia do gita.
 
@@ -126,7 +127,7 @@ Gdy skan wymaga przeszukania wielu lokalizacji, deleguj przez Agent tool, `subag
 
 #### 1.3 Narzędzia maszyny (doctor)
 
-Uruchom `bash .claude/scripts/doctor/doctor.sh`. Skrypt wylicza z projektu, czego wymaga pipeline (git, gh z logowaniem, node, menedżer z lockfile, supabase CLI przy `supabase/`, agent-browser przy checkboxach `[E2E]`, pluginy projektu, Dynamic Workflows), i wypisuje tabelę z komendą instalacji przy każdym braku.
+Uruchom `bash .claude/scripts/doctor/doctor.sh`. Skrypt wylicza z projektu, czego wymaga pipeline (git, gh z logowaniem, node, menedżer z lockfile, supabase CLI przy `supabase/`, narzędzie jazdy E2E z adaptera stacku przy checkboxach `[E2E]`, pluginy projektu, Dynamic Workflows), i wypisuje tabelę z komendą instalacji przy każdym braku.
 
 - Każdy wiersz `BRAK` przepisz do sekcji 2 jako pozycję z markerem **[blokuje: faza 1]** — run autopilota zatrzymałby się na tym narzędziu, a bramka gotowości `/dev-plan` nie przekaże zadania autopilotowi, dopóki pozycja jest otwarta. „Jak" = komenda z kolumny „Instalacja" (przy runnerze testów: wpis do configu), „Dowód" = `bash .claude/scripts/doctor/doctor.sh` pokazuje `OK` w tym wierszu.
 - Każdy wiersz `UWAGA` przepisz do sekcji 2 bez markera — nie blokuje runu.
@@ -144,13 +145,23 @@ Na górze dokumentu, bo zwykle blokują resztę: nieodwracalne wybory (bundle id
 
 Każdą zapisz jako **pytanie zamknięte z wypisanymi opcjami**, nie jako temat do przemyślenia. Pytanie bez opcji wraca do Ciebie po tygodniu w tej samej postaci. Oznacz **[blokuje: planowanie]** te, bez których `/dev-plan` nie napisze IU (zasada 0.5 `dev-plan`: nierozwiązany bloker planowania).
 
+**Recenzja pull requestów.** Gdy projekt nie ma `.coderabbit.yaml`, a `node .claude/scripts/pr/tryb-recenzji.mjs` zwraca `plik: false` (wybór jeszcze nie padł), dodaj decyzję: „Kto recenzuje pull requesty: bot CodeRabbit czy bez bota?” z opcjami A) CodeRabbit — `/coderabbit-setup` i aplikacja na GitHubie (repo prywatne: płatny plan), `/dev-pr` czeka na jego recenzję i prowadzi tury poprawek, B) bez bota — `node .claude/scripts/pr/tryb-recenzji.mjs --ustaw bez-bota` i commit pliku `.claude/projekt.json`; `/dev-pr` prowadzi PR przez CI i krótkie review do merge'a. Bot jest opcjonalny i zmienia tylko to, kto recenzuje PR jako pierwszy. Decyzja nie blokuje planowania, ale przy etapie na ponad 150 plików ustal ją przed `/dev-plan`: z botem plan musi podzielić PR na części, bez bota nie.
+
+**Sprawy odłożone w smoke'u.** Każda otwarta pozycja `odlozone.otwarte` ze skanu (1.2) to decyzja bez markera blokady: „<treść> (odłożone do: <etap>) — wchodzi do tego etapu czy czeka dalej?” z opcjami A) wchodzi — `/dev-plan` dopisze ją do planu, B) czeka — `/dev-plan` zmieni etykietę etapu w `docs/operator/odlozone.md`, C) rezygnacja — `/dev-plan` odhaczy pozycję z dopiskiem „rezygnacja”. Pliku spraw odłożonych nie zmieniasz sam ani nie każesz go zmieniać operatorowi: po wypełnieniu decyzji („Ustalono”) zmienia go `/dev-plan` (0.3), a sprawę wykonaną poza planem odhacza sesja, która ją wykona (z numerem commitu).
+
+**Decyzje poprzednich zadań bez rozstrzygnięcia.** Każda pozycja pola `decyzje` ze skanu (1.2) trafia do sekcji „Decyzje” z odsyłaczem: „<wiersz> (zadanie <zadanie>, smoke go nie rozstrzygnął) — rozstrzygnij w `/dev-smoke <zadanie>` przed planowaniem albo zdecyduj tu”. Nie blokuje planowania.
+
+**Decyzja, która zmienia wymaganie.** Gdy któraś opcja jest sprzeczna z dokumentem źródłowym (wymaganie mówi co innego albo decyzja je zawęża), dopisz pod pytaniem linię `Zmienia wymaganie: <ID> przy wyborze <opcja>`. Dokumentu wymagań nie poprawiasz: operator wpisuje „Ustalono” po tym skillu, a `/dev-plan` czyta wypełnioną decyzję obok źródła (0.3) i po jego zgodzie poprawia wskazane wymaganie, zanim napisze plan. Bez tej linii decyzja nowsza niż wymaganie zostaje tylko w checkliście i plan powstaje z dwóch sprzecznych źródeł (aa-exam E3: D1 nowsze niż R48).
+
+**Treść obecnej wersji przy przebudowie.** Gdy sekcja makiet ma choć jedną pozycję `modyfikacja`, a dokument źródłowy nie mówi, co z treścią obecnej wersji, której makieta nie pokaże, dodaj decyzję **[blokuje: planowanie]**: „Gdy makieta nie pokaże czegoś, co ekran albo mail ma dziś: znika czy zostaje?” z opcjami A) znika — makieta jest kompletna, B) zostają treść i dane, zmienia się wygląd, C) decyzja przy każdym elemencie w planie. Wymagania z taką zasadą (pyta o nią `/dev-brainstorm`) — decyzji nie powtarzasz, a jej ID podajesz w polu „Dziś pokazuje” (2.4).
+
 #### 2.2 Konta, konsole, sekrety
 
 Konta i konsole zewnętrzne (dostawca auth, płatności, monitoring, mapy, store'y), tokeny, klucze, zmienne środowiskowe — te, które wynikają z opisu etapu i których nie widać jako już ustawionych.
 
 Dla każdej pozycji: **co**, **po co / co blokuje**, **jak** (gdzie wejść, co kliknąć, do jakiej zmiennej wpisać), **dowód wykonania** (komenda lub obserwacja). Zmienna w pliku env, który już istnieje: sprawdź nazwy kluczy (`grep -oE '^[A-Z0-9_]+=' <plik>`, bez wartości) i napisz „podmień” albo „dopisz”.
 
-**Środowisko E2E aplikacji z osobnym serwerem API.** Gdy etap dodaje albo używa tras serwera aplikacji (`/api/…`, katalog `server/`) i ma scenariusze w przeglądarce, sprawdź `.env.e2e` (nazwy kluczy): `E2E_START` musi uruchamiać serwer i Vite z proxy, a `E2E_HEALTH` z `E2E_HEALTH_TRESC` — sprawdzać trasę serwera. Brak → pozycja wg `.claude/templates/e2e-env/README.md`, sekcja „Aplikacja z osobnym serwerem API”; gdy skrypt startu powstanie dopiero w etapie, numer fazy dopisze `/dev-plan`.
+**Środowisko E2E aplikacji z osobnym serwerem API.** Gdy etap dodaje albo używa tras serwera aplikacji (`/api/…`, katalog `server/`) i ma scenariusze w przeglądarce, sprawdź `.env.e2e` (nazwy kluczy): `E2E_START` musi uruchamiać serwer i aplikację (wg `references/stack.md`, sekcja „Serwer API w E2E”), a `E2E_HEALTH` z `E2E_HEALTH_TRESC` — sprawdzać trasę serwera. Brak → pozycja wg `.claude/templates/e2e-env/README.md`, sekcja „Aplikacja z osobnym serwerem API”; gdy skrypt startu powstanie dopiero w etapie, numer fazy dopisze `/dev-plan`.
 
 Oznacz każdą wartość jako 🔓 publiczną (może iść do repo) albo 🔒 sekret (nigdy do gita) i zamknij dokument sekcją **„Gdzie to ląduje"** — która wartość idzie do `.env`, która do sekretów builda, która do konfiguracji. Sekrety opisuj **nazwą zmiennej**, nigdy wartością.
 
@@ -173,8 +184,9 @@ Dla każdego ekranu/komponentu z etapu:
 - **Nazwa** w kebab-case (`panel-rozliczen`, `modal-potwierdzenia`) — klucz dopasowania do URL-a Figmy w `/dev-plan` 1.6 krok D.
 - **Status**: `nowy` / `modyfikacja <ścieżka istniejącego pliku>` / `już zaprojektowany (SPEC: <ścieżka>)`.
 - **Co pokazuje** — jedno–dwa zdania z wymagań etapu, nie z wyobraźni.
+- **Dziś pokazuje** (tylko status `modyfikacja`) — inwentarz obecnej wersji z kodu, nie z wymagań: teksty widoczne dla użytkownika dosłownie, dane (imię, kwota, data, licznik), stany, zachowania (linki, akcje, warunki widoczności), każdy element z `plik:linia`. Zlecasz go przez Agent tool, `subagent_type: "repo-research-analyst"`, z pierwszą linią promptu `Scope: patterns` i listą ścieżek: jedno zlecenie na najwyżej 5 pozycji `modyfikacja`, zlecenia równolegle, bo czytanie plików ekranów w tej sesji zapełnia kontekst. Pole kończysz zasadą dla treści, której makieta nie pokaże (`wg R<n>` albo `wg decyzji <nr> z sekcji 1`). Projektant dostaje listę z zamówieniem, więc element, którego makieta potem nie ma, jest decyzją, a nie przeoczeniem; `/dev-plan` bierze z niej pole „Znika z obecnej wersji” jednostki. Układu, kolorów i komponentów obecnej wersji nie opisujesz.
 - **Stany do zaprojektowania** — te, które etap implikuje: pusty, ładowanie, błąd, brak uprawnień, po sukcesie, walidacja formularza. Brakujący stan pustej listy to najczęstsza dziura, która wychodzi dopiero u buildera.
-- **Breakpointy** — zgodnie z etapem; gdy etap milczy, wpisz „do potwierdzenia" i dodaj pozycję do 2.1.
+- **Wymiary ekranu** (nazwa pola wg `references/stack.md`, sekcja „Makiety”) — zgodnie z etapem; gdy etap milczy, wpisz „do potwierdzenia" i dodaj pozycję do 2.1.
 - **Wymagania z etapu**, które ekran realizuje (`R1`, `#etap-17`) — traceability, którą `/dev-plan` przenosi dalej.
 - **`URL Figma:`** — puste pole do wklejenia po zaprojektowaniu.
 
@@ -209,6 +221,7 @@ status: do-zrobienia | gotowe
 - [ ] **<Pytanie zamknięte?>** — **[blokuje: planowanie]**
   - Opcje: A) <…> B) <…>
   - Dlaczego blokuje: <który obszar etapu zależy od odpowiedzi>
+  - Zmienia wymaganie: <ID> przy wyborze <opcja> _(tylko gdy opcja jest sprzeczna ze źródłem)_
   - Ustalono: _(wpisz wybór i datę)_
 
 ## 2. Konta, konsole, sekrety
@@ -228,10 +241,11 @@ Kolejność: <notatka, gdy pozycje zależą od siebie>
 
 Po zaprojektowaniu wklej URL-e — `/dev-plan` weźmie je stąd zamiast pytać.
 
-- [ ] **`<nazwa-ekranu>`** — nowy / modyfikacja `src/pages/<x>.tsx`
+- [ ] **`<nazwa-ekranu>`** — nowy / modyfikacja `<ścieżka ekranu>`
   - Co pokazuje: <1–2 zdania z etapu>
+  - Dziś pokazuje _(tylko modyfikacja)_: <tekst, dana, stan albo zachowanie> (`<plik:linia>`); … — czego makieta nie pokaże: wg <R<n> | decyzji <nr>>
   - Stany: pusty · ładowanie · błąd · <inne z etapu>
-  - Breakpointy: mobile + desktop
+  - <pole wymiarów ekranu>: <wartość>
   - Wymagania: R3, R7
   - URL Figma: _(wklej po zaprojektowaniu)_
 

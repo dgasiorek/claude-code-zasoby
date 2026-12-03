@@ -31,7 +31,7 @@ function wytnij(zrodlo, kotwica, koniec) {
 
 // eslint-disable-next-line no-new-func -- ekstrakcja funkcji z pliku workflowu tego repo, nie z inputu
 const A = new Function(`${wytnij(autopilot, '// ── Bramka wejscia (P4)', '// ── Koniec bramki wejscia')}
-  return { decyzjaSrodowiskaE2e, srodowiskoPoReview, srodowiskoPoRestarcie, advisorsZWyniku }`)()
+  return { decyzjaSrodowiskaE2e, startZeSkryptu, srodowiskoPoReview, srodowiskoPoRestarcie, decyzjaPrzebudowy, advisorsZWyniku, sygnaturyZRestartu, decyzjaBlokeraSrodowiska }`)()
 // eslint-disable-next-line no-new-func -- jw.
 const R = new Function(`${wytnij(review, 'const SYGNATURY_BLOKERA = [', '// ── Koniec E2E po testerze')}
   return { PRZYCZYNY_SKIP, liczManualE2e, komendaKsiegowania, wykryjBlokerSrodowiska }`)()
@@ -107,6 +107,21 @@ test('restart fazy: gotowe/pominieto ustawia srodowisko fazy; szybki pad = martw
   assert.equal(A.srodowiskoPoRestarcie(undefined).srodowisko, null)
 })
 
+// IU-2.4: krok stacku przed serwerem padl (Expo: urzadzenie, przebudowa). Przyczyna poza kodem fazy, a przebudowa daje STOP przed testerem.
+test('restart fazy: porazka kroku stacku = przyczyna dla testera, nie restartE2e; przebudowa = STOP z naprawa i slotem', () => {
+  const urzadzenie = A.srodowiskoPoRestarcie(JSON.stringify({ status: 'niepowodzenie', krokStacku: true, przebudowa: false, detal: 'brak urzadzenia', naprawa: 'Wlacz.' }))
+  assert.deepEqual([urzadzenie.srodowisko, urzadzenie.trwale, urzadzenie.przyczyna, urzadzenie.detal], ['martwe', false, 'brak urzadzenia', 'brak urzadzenia. Wlacz.'])
+  assert.equal(A.decyzjaPrzebudowy(urzadzenie, 2, 'docs/active/z'), null, 'bez przebudowy faza idzie dalej bez urzadzenia')
+  const stara = A.srodowiskoPoRestarcie(JSON.stringify({ status: 'niepowodzenie', krokStacku: true, przebudowa: true, detal: 'dev-client starszy', naprawa: 'Przebuduj.' }))
+  const stop = A.decyzjaPrzebudowy(stara, 2, 'docs/active/z')
+  assert.match(stop.powod, /^Faza 2: dev-client starszy\./)
+  assert.match(stop.naprawa, /^Przebuduj\. Opis: \.claude\/stack\/po-fazie\.md, sekcja „Przebudowa”\. Sprawdzenie: node \.claude\/scripts\/e2e\/e2e\.mjs restart --zadanie docs\/active\/z --faza 2\./)
+  assert.equal(A.decyzjaPrzebudowy(A.srodowiskoPoRestarcie(JSON.stringify({ status: 'niepowodzenie', detal: 'kod 1' })), 2, 'x'), null, 'restart padniety kodem fazy to nie przebudowa')
+  const petla = wytnij(autopilot, '      const po = srodowiskoPoRestarcie(', "    const review = await workflow('dev-docs-review-wf'")
+  assert.match(petla, /const stopPrzebudowy = decyzjaPrzebudowy\(po, numerFazy, sciezka\)\n\s+if \(stopPrzebudowy\) return await stopRun\(\{ \.\.\.stopPrzebudowy, faza: numerFazy, raporty \}\)/)
+  assert.ok(petla.indexOf('decyzjaPrzebudowy') < petla.indexOf('e2eDbSyncPrompt'), 'STOP przed db-sync i testerem')
+})
+
 // P19: obcy serwer zajal port E2E w trakcie runu — faza bez przegladarki z nazwana przyczyna, bez logu dla correctness
 // (przyczyna poza kodem fazy) i bez „do konca runu” (nastepna faza sprawdza port od nowa).
 test('restart fazy: obcy serwer na porcie = martwe w tej fazie z przyczyna dla testera, nie restartE2e; tester dostaje przyczyne tylko bez przegladarki', () => {
@@ -117,14 +132,14 @@ test('restart fazy: obcy serwer na porcie = martwe w tej fazie z przyczyna dla t
   assert.equal(po.detal, `${detal}. Zatrzymaj go: \`kill 3814\``, 'log operatora z naprawa')
   assert.equal(A.srodowiskoPoRestarcie(JSON.stringify({ status: 'niepowodzenie', detal: 'kod 1' })).przyczyna, null)
   const petla = wytnij(autopilot, '      const po = srodowiskoPoRestarcie(', "    const review = await workflow('dev-docs-review-wf'")
-  assert.match(petla, /if \(po\.srodowisko === 'martwe' && po\.obcy\) przyczynaBezPrzegladarki = po\.przyczyna\n\s+else if \(po\.srodowisko === 'martwe'\) restartBlad = po\.detal/)
+  assert.match(petla, /if \(po\.srodowisko === 'martwe' && po\.przyczyna\) przyczynaBezPrzegladarki = po\.przyczyna\n\s+else if \(po\.srodowisko === 'martwe'\) restartBlad = po\.detal/)
   assert.match(wytnij(autopilot, "    const review = await workflow('dev-docs-review-wf'", '    })'), /\n\s+przyczynaBezPrzegladarki,\n/)
   // eslint-disable-next-line no-new-func -- ekstrakcja funkcji z pliku workflowu tego repo, nie z inputu
   const e2ePrompt = new Function('SKILL_WERYFIKACJI', 'BLOK_DLUGIE_KOMENDY', 'BLOK_LIMIT_P3', 'mapaBlok', 'rereviewBlok', `${wytnij(review, 'function e2ePrompt(', '\n}\n')}
   return e2ePrompt`)('S', '', '', () => '', () => '')
-  assert.match(e2ePrompt('z', 4, [], 'bez-przegladarki', null, detal), /Tryb: bez-przegladarki\.\nPrzyczyna trybu bez-przegladarki \(powod wpisow SKIP zamiast ogolnego\): na porcie 5174 dziala serwer spoza pipeline'u — PID 3814/)
-  assert.doesNotMatch(e2ePrompt('z', 4, [], 'przegladarka', null, detal), /Przyczyna trybu/)
-  assert.doesNotMatch(e2ePrompt('z', 4, [], 'bez-przegladarki', null, null), /Przyczyna trybu/)
+  assert.match(e2ePrompt('z', 4, [], 'bez-interakcji', null, detal), /Tryb: bez-interakcji\.\nPrzyczyna trybu bez-interakcji \(powod wpisow SKIP zamiast ogolnego\): na porcie 5174 dziala serwer spoza pipeline'u — PID 3814/)
+  assert.doesNotMatch(e2ePrompt('z', 4, [], 'interaktywny', null, detal), /Przyczyna trybu/)
+  assert.doesNotMatch(e2ePrompt('z', 4, [], 'bez-interakcji', null, null), /Przyczyna trybu/)
   assert.match(review, /e2ePrompt\(sciezka, faza, poprzE2e, e2eTryb, kontekst, przyczynaBezPrzegladarki\), zEffortem/)
   assert.match(tester, /albo przyczyną trybu podaną w poleceniu, bez findingu[^\n]*obcy serwer na porcie E2E, sprawdzeń HTTP nie robisz/)
   assert.match(tester, /przy obcym serwerze na porcie E2E preflightu nie robisz/)
@@ -175,6 +190,58 @@ test('w trakcie: autopilot nie zatrzymuje runu na blokerze srodowiska ani na pad
   assert.doesNotMatch(autopilot, /scenariusz E2E padl na BLOKERZE SRODOWISKA/)
   assert.doesNotMatch(autopilot, /review\.e2eTesterFail\)\s*\{[\s\S]{0,400}stopRun/)
   assert.match(autopilot, /srodowiskoE2E = srodowiskoPoReview\(srodowiskoE2E, review\)/)
+})
+
+// ── (3) Polityka blokera stacku (D12, IU-1.8): stop-rebuild zatrzymuje run z naprawa adaptera ─────────
+// Sygnatury blokera stacku przychodza z adaptera w JSON-ie `e2e.mjs restart`; autopilot je waliduje i przekazuje do review.
+// Bloker z polityka `stop-rebuild` (restart serwera nie przebuduje binarki) = STOP przed zamknieciem review: linie [E2E]
+// zostaja bez zmian, swiezy run po przebudowie powtarza review fazy.
+
+const NATYWNY = { wzorzec: 'cannot find native module', flagi: 'i', klasa: 'brak-modulu-natywnego', polityka: 'stop-rebuild', naprawa: 'Przebuduj dev-client.' }
+
+test('restart: sygnatury blokera stacku z JSON-u restartu, tylko poprawne wpisy; brak albo smiec = pusta lista', () => {
+  assert.deepEqual(A.sygnaturyZRestartu(JSON.stringify({ status: 'gotowe', sygnaturyBlokera: [NATYWNY, { klasa: 'x' }, null] })), [NATYWNY])
+  assert.deepEqual(A.sygnaturyZRestartu(JSON.stringify({ status: 'gotowe' })), [])
+  assert.deepEqual(A.sygnaturyZRestartu('to nie JSON'), [])
+  assert.deepEqual(A.sygnaturyZRestartu(undefined), [])
+})
+
+test('w trakcie: bloker stop-rebuild = STOP fazy z naprawa adaptera i komenda swiezego runu; manual-restart i brak blokera = dalej', () => {
+  const stop = A.decyzjaBlokeraSrodowiska({ blokerSrodowiska: { wykryty: true, klasa: 'brak-modulu-natywnego', dowod: 'Cannot find native module X', polityka: 'stop-rebuild', naprawa: 'Przebuduj dev-client.' } }, 3, ZADANIE)
+  assert.match(stop?.powod ?? '', /^Faza 3: srodowisko E2E wymaga przebudowy \(brak-modulu-natywnego\): "Cannot find native module X"/)
+  assert.match(stop?.powod ?? '', /linie \[E2E\] bez zmian/)
+  assert.match(stop?.naprawa ?? '', /^Przebuduj dev-client\. .*BEZ resumeFromRunId/)
+  assert.equal(A.decyzjaBlokeraSrodowiska({ blokerSrodowiska: { wykryty: true, klasa: 'dev-server-nieosiagalny', dowod: 'x', polityka: 'manual-restart', naprawa: '' } }, 3, ZADANIE), null)
+  assert.equal(A.decyzjaBlokeraSrodowiska({ blokerSrodowiska: null }, 3, ZADANIE), null)
+  assert.equal(A.decyzjaBlokeraSrodowiska(null, 3, ZADANIE), null)
+})
+
+test('w trakcie: wiring — sygnatury z restartu do args review, STOP stop-rebuild przed zamknieciem review', () => {
+  assert.match(wytnij(autopilot, '      const po = srodowiskoPoRestarcie(', "    const review = await workflow('dev-docs-review-wf'"), /sygnaturyBlokera = sygnaturyZRestartu\(restart && restart\.stdout\)/)
+  assert.match(wytnij(autopilot, "    const review = await workflow('dev-docs-review-wf'", '    })'), /\n\s+sygnaturyBlokera,\n/)
+  const poReview = wytnij(autopilot, '    if (review.scribeFail) {', "    faza.review = 'done'")
+  assert.match(poReview, /const stopBlokera = decyzjaBlokeraSrodowiska\(review, numerFazy, sciezka\)\n\s+if \(stopBlokera\) \{\n\s+oznaczStan\(\)\n\s+return await stopRun\(\{ \.\.\.stopBlokera, faza: numerFazy, findings: review\.findings, raporty \}\)/)
+  assert.ok(poReview.indexOf('decyzjaBlokeraSrodowiska(') < poReview.indexOf('srodowiskoPoReview('), 'STOP przed przelaczeniem na martwe')
+  assert.match(review, /scribePrompt\(sciezka, faza, potwierdzone, przebieg, obalone, bezKsiegowaniaE2e\)/)
+  assert.match(review, /const bezKsiegowaniaE2e = Boolean\(blokerSrodowiska && POLITYKI_STOP\.includes\(blokerSrodowiska\.polityka\)\)/)
+  assert.match(review, /const POLITYKI_STOP = \['stop-rebuild', 'stop-srodowisko'\]/)
+})
+
+// Pilot Nawykometr, run 1 (W17): seed padl na bazie e2e, oba scenariusze zeszly po cichu na [Manual], zadanie zarchiwizowane przy 0 PASS.
+test('w trakcie: seed, ktory nie wszedl = bloker stop-srodowisko (STOP z naprawa, linie [E2E] bez zmian), takze za wczesniejszym SKIP-em i przy bledzie sieci w dowodzie', () => {
+  const skip = (/** @type {string} */ dowod) => ({ checkbox: 'x', flow: 'x', wynik: 'SKIP', przyczyna: 'srodowisko', dowod })
+  const b = R.wykryjBlokerSrodowiska([skip('aplikacja nie odpowiada'), skip('seed nie wszedł: psql: error: connection to server at "127.0.0.1", port 54322 failed: Connection refused')])
+  assert.deepEqual([b?.klasa, b?.polityka], ['seed-nie-wszedl', 'stop-srodowisko'])
+  assert.match(b?.naprawa ?? '', /psql "\$SUPABASE_E2E_DB_URL" -v ON_ERROR_STOP=1 -f <seed>/)
+  assert.equal(R.wykryjBlokerSrodowiska([skip('seed nie wszedl: ERROR: Seed e3 odmawia pracy: brak public.e2e_env_marker')])?.polityka, 'stop-srodowisko')
+  // Zwrot w srodku dowodu albo przy FAIL (blad SQL seeda z fazy = defekt do fixa) nie zatrzymuje runu.
+  assert.equal(R.wykryjBlokerSrodowiska([skip('Metro milczy; wczesniej seed nie wszedł')])?.polityka, 'manual-restart')
+  assert.equal(R.wykryjBlokerSrodowiska([{ checkbox: 'x', flow: 'x', wynik: 'FAIL', przyczyna: 'nie-dotyczy', dowod: 'seed nie wszedł: ERROR: column "x" does not exist' }]), null)
+  const stop = A.decyzjaBlokeraSrodowiska({ blokerSrodowiska: b }, 2, ZADANIE)
+  assert.match(stop?.powod ?? '', /^Faza 2: srodowisko E2E wymaga naprawy \(seed-nie-wszedl\): "seed nie wszedł: psql: error/)
+  assert.match(stop?.powod ?? '', /Review pozostaje pending, linie \[E2E\] bez zmian/)
+  assert.match(stop?.naprawa ?? '', /^Zaaplikuj seed recznie .* Po naprawie swiezy run \(te same args, BEZ resumeFromRunId\)/)
+  assert.deepEqual(A.sygnaturyZRestartu(JSON.stringify({ sygnaturyBlokera: [{ wzorzec: 'x', klasa: 'k', polityka: 'stop-srodowisko' }] })).map((/** @type {{ polityka: string }} */ s) => s.polityka), ['stop-srodowisko'])
 })
 
 test('w trakcie: przyczyny SKIP w review-wf = kopia z ksiegowanie.mjs', () => {
@@ -243,7 +310,7 @@ test('w trakcie: fix przy srodowisku niedostepnym przenosi flow na [Manual] skry
   assert.match(martwe, /SRODOWISKO E2E NIEDOSTEPNE W TYM RUNIE \(martwe\)/)
   // Srodowisko gotowe, ale re-run padl na srodowisku albo limicie w trakcie fixa — tez [Manual], nie STOP completion-gate.
   const gotowe = fixPrompt(ZADANIE, 2, [], 'gotowe')
-  assert.match(gotowe, /re-uruchom scenariusz w przegladarce/)
+  assert.match(gotowe, /re-uruchom scenariusz narzedziem jazdy wg \.claude\/stack\/fix-e2e\.md/)
   assert.match(gotowe, /Ponowne odegranie niewykonalne nie z winy kodu/)
   // Kod fazy polozyl serwer (FAIL z ogonem logu): po naprawie fix uruchamia serwer od nowa, potem odgrywa scenariusz.
   assert.match(gotowe, /node \.claude\/scripts\/e2e\/e2e\.mjs start --zadanie docs\/active\/zadanie-x/)
@@ -258,6 +325,36 @@ test('smoke operatora: pozycje przeniesione w trakcie runu na [Manual] z powodem
   assert.match(complete, /## E2E do odegrania recznie \(srodowisko w trakcie runu\)/)
 })
 
+// Pilot Nawykometr W19 (runy 1–3): projekt bez .env i .env.local — agent smoke'u przepisywal marker zdalnego projektu
+// z poprzedniego smoke'u zamiast z biezacych plikow, wiec checklist wskazywal baze, ktorej srodowisko nie mialo.
+test('smoke operatora: marker projektu tylko z grepa po biezacych .env*, z wczesniejszego smoke\'u sam uklad sekcji', () => {
+  assert.match(complete, /Marker pochodzi WYLACZNIE z wyniku tego polecenia\. Plik bez trafienia albo brak pliku: wpisz "brak <plik> — ustal projekt przed startem", bez markera\./)
+  assert.match(complete, /trzymaj sie jego ukladu sekcji\. Bierzesz z niego tylko uklad:\nmarkerow projektow, adresow, kont ani krokow srodowiska nie przepisujesz/)
+  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
+  assert.match(skill, /Marker pochodzi wyłącznie z wyniku tego polecenia; plik bez trafienia albo brak pliku zapisujesz jako „brak <plik> — ustal projekt przed startem”/)
+  assert.match(skill, /Bierzesz z niego tylko układ: markerów projektów, adresów, kont ani kroków środowiska nie przepisujesz/)
+})
+
+// Pilot mobile run 5: kopia z sama baza lokalna (supabase start) — polecenie markera nie trafialo w http://127.0.0.1, a sekcja 0
+// kazala wskazac projekt dev, ktorego projekt nie ma.
+test('smoke operatora: polecenie markera rozpoznaje baze lokalna, sekcja 0 sprawdza wtedy supabase status', () => {
+  assert.ok(complete.includes("grep -ohE 'SUPABASE_URL=(https://[a-z0-9]{6}|http://(127\\\\.0\\\\.0\\\\.1|localhost))'"), 'polecenie markera w workflowie')
+  assert.match(complete, /Trafienie \\`http:\/\/127\.0\.0\.1\\` albo \\`http:\/\/localhost\\` to baza lokalna/)
+  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
+  assert.match(skill, /zamiast markera piszesz „baza lokalna \(supabase start\)”, a w sekcji 0 pozycję o projekcie dev zastępuje `- \[ \] Lokalny Supabase działa/)
+})
+
+test('D4: pelny dowod [Manual] w raporcie review, smoke odsyla do sciezki po archiwizacji (docs/completed/)', () => {
+  // Linia [Manual] ma powod skrocony do 160 znakow; pelny dowod testera zapisuje scribe w Bookkeeping raportu fazy.
+  assert.match(review, /przeniesione w trakcie runu na \[Manual\]: M \(lista: flow — przyczyna: PELNY dowod testera z "Przebiegi E2E"/)
+  // Smoke czyta operator po archiwizacji: odsylacz do raportu i do plikow zadania przez docs\/completed\/, nie docs\/active\/.
+  assert.match(complete, /pelny powod: docs\/completed\/\$\{nazwaZadania\}\/review-faza-<faza>\.md, sekcja "Bookkeeping/)
+  assert.match(complete, /ODSYLACZE w smoke'u do plikow zadania pisz jako docs\/completed\/\$\{nazwaZadania\}\//)
+  const skill = readFileSync(resolve(KATALOG, '../../skills/dev-docs-complete/SKILL.md'), 'utf8')
+  assert.match(skill, /pełny powód: `docs\/completed\/\$ARGUMENTS\/review-faza-<faza>\.md`, sekcja „Bookkeeping/)
+  assert.match(skill, /Odsyłacze w smoke'u do plików zadania piszesz jako `docs\/completed\/\$ARGUMENTS\/…`/)
+})
+
 test('telemetria: faza.e2e.manual z przebiegu (bylo null)', () => {
   const faza = readFileSync(resolve(KATALOG, '../../scripts/telemetria/faza.mjs'), 'utf8')
   assert.match(faza, /manual: liczbaLubNull\(przebieg\.e2eManual\)/)
@@ -270,6 +367,29 @@ test('start: agent uruchamia skrypt raz z limitem Basha 600 s i obsluguje wyjate
   assert.match(p, /timeout 600000/)
   assert.match(p, /jeden raz/)
   assert.match(p, /Kod 3/)
+  assert.match(p, /bez zmian w polu stdout/)
+})
+
+// Pilot Nawykometr, run 2: skrypt zwrocil kod 1 z komenda przebudowy w `naprawa`, a agent wpisal tekst zapasowy z `sprawdz`.
+test('start: pola ze stdout skryptu wygrywaja z przepisaniem agenta; STOP niesie komende przebudowy ze skryptu', () => {
+  const zeSkryptu = { status: 'niepowodzenie', scenariusze: 2, figmaScreens: false, envE2e: true, bazaE2e: true, serwer: 'brak', url: 'http://localhost:8081', log: null, bledy: ['dev-client starszy niż package-lock.json: expo-haptics'], detal: 'dev-client starszy niż package-lock.json: expo-haptics', naprawa: 'Przebuduj: npx expo run:ios --no-bundler. Wariant ad-hoc: xcodebuild CODE_SIGN_IDENTITY=- build' }
+  const odAgenta = start({ status: 'niepowodzenie', serwer: 'brak', detal: 'dev-client starszy', naprawa: 'Uruchom recznie: node .claude/scripts/e2e/e2e.mjs sprawdz --zadanie docs/active/zadanie-x', stdout: `${JSON.stringify(zeSkryptu)}\n`, stanZapisany: true })
+  const w = A.startZeSkryptu(odAgenta)
+  assert.equal(w.naprawa, zeSkryptu.naprawa)
+  assert.equal(w.detal, zeSkryptu.detal)
+  assert.equal(w.stanZapisany, true, 'pola spoza skryptu zostaja od agenta')
+  const d = A.decyzjaSrodowiskaE2e(w, ZADANIE)
+  assert.match(d.stop.naprawa, /^Przebuduj: npx expo run:ios --no-bundler\. Wariant ad-hoc: xcodebuild CODE_SIGN_IDENTITY=- build Po naprawie swiezy run/)
+})
+
+test('start: stdout nieczytelny, z wyjatkiem albo z nieznanym statusem zostawia pola agenta; null zostaje nullem', () => {
+  const odAgenta = start({ status: 'niepowodzenie', naprawa: 'od agenta' })
+  for (const stdout of [null, undefined, 'Error: cos padlo', '{"wyjatek":"TypeError","status":"niepowodzenie","naprawa":"x"}', '{"status":"dziwny","naprawa":"x"}', '[1]']) {
+    assert.equal(A.startZeSkryptu({ ...odAgenta, stdout }).naprawa, 'od agenta', String(stdout))
+  }
+  assert.equal(A.startZeSkryptu(null), null)
+  assert.match(autopilot, /e2eStart = startZeSkryptu\(e2eStart\)\nconst srodowiskoStartu = decyzjaSrodowiskaE2e\(e2eStart, sciezka\)/)
+  assert.match(autopilot, /const NAPRAWA_ZAPASOWA_STARTU = \(sciezka\) => `Uruchom recznie: node \.claude\/scripts\/e2e\/e2e\.mjs start --zadanie/)
 })
 
 test('scribe: przegladarkowa „Weryfikacja:” bez markera dostaje kopie w Operator checklist (inaczej znika ze smoke)', () => {
@@ -304,6 +424,6 @@ test('fix: finding wizualny — opis ekranu z katalogu makiet planu zadania (ekr
   assert.match(p, /bez tego pliku — sekcja ekranu w `<katalog>\/SPEC\.md` \(`grep -n '<ekran>'`, potem `sed -n`\)/)
   assert.match(p, /PNG makiety i zrzutu\npodajesz w raporcie tylko jako sciezke i nie otwierasz ich narzedziem Read/)
   assert.match(p, /\(rzad 1–3 tys\. tokenow na obraz\)/)
-  assert.match(p, /`agent-browser snapshot -i` \(elementy i teksty\) i `agent-browser get box <ref>` \/ `get styles <ref>`/)
+  assert.match(p, /bez zrzutu\nwg \.claude\/stack\/fix-e2e\.md, sekcja „Sprawdzenie poprawki wizualnej”/)
   assert.doesNotMatch(p, /docs\/plans\/\*-figma|otworz PNG|z PNG makiety/)
 })

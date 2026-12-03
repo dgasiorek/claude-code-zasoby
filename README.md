@@ -29,18 +29,27 @@ Całość jest zestrojona pod stack **React 19 + TypeScript + Supabase + Vite + 
 ## Jak to działa
 
 ```
-/dev-brainstorm → /dev-prep → /dev-plan → dev-autopilot-wf → /dev-pr → merge
-  co budować     co dostarcza   jak budować   fazy: kod, review,   PR, recenzja bota,
-                 człowiek       + zadanie     naprawy, wnioski     tury poprawek
+/dev-brainstorm → /dev-prep → /dev-plan → dev-autopilot-wf → /dev-smoke → /dev-pr → merge
+  co budować     co dostarcza   jak budować   fazy: kod, review,   decyzje i    PR, recenzja bota,
+                 człowiek       + zadanie     naprawy, wnioski     lista smoke  tury poprawek
 ```
 
 1. **`/dev-brainstorm`** *(opcjonalny)* - przepytuje Cię pytanie po pytaniu, aż będzie jasne, co ma powstać. Efekt: dokument wymagań.
 2. **`/dev-prep`** *(opcjonalny)* - lista tego, co musisz dostarczyć Ty: decyzje, konta i sekrety, treści, makiety.
-3. **`/dev-plan`** - plan techniczny w fazach, branch `feature/<nazwa>`, zadanie w `docs/active/` i bramka gotowości.
-   Na końcu dostajesz gotowe polecenie autopilota.
-4. **`dev-autopilot-wf`** - wykonuje fazy jedna po drugiej: implementacja, review, naprawa. Na koniec zapisuje wnioski,
+3. **`/dev-plan`** - plan techniczny w fazach, przegląd spójności planu (sprzeczności wychodzą jako pytania do Ciebie,
+   zanim ruszy budowanie), branch `feature/<nazwa>`, zadanie w `docs/active/` i bramka gotowości.
+   Na końcu dostajesz gotowe polecenie autopilota. Autopilot nie ruszy z nowym zadaniem bez aktualnego przeglądu spójności.
+4. **`dev-autopilot-wf`** - wykonuje fazy jedna po drugiej: implementacja, review, naprawa. Start to osobna wiadomość
+   z samym poleceniem (np. `/dev-autopilot-wf docs/active/<zadanie>`): wiadomość startową dostaje każdy agent runu, więc
+   warunki i prośby wysyłasz wcześniejszą wiadomością. Na koniec zapisuje wnioski,
    archiwizuje zadanie i zostawia Ci listę rzeczy do ręcznego sprawdzenia (`docs/operator/<data>-<zadanie>-smoke.md`).
-5. **`/dev-pr`** - tworzy PR, czeka na recenzję bota, prowadzi tury poprawek i zapisuje, czego nasze review nie złapało.
+5. **`/dev-smoke`** - w nowej sesji przechodzi tę listę: najpierw pyta Cię o decyzje (popraw, zostaw jak jest, odłóż),
+   potem sam klika aplikację i naprawia usterki; zatrzymuje się tylko przy tym, co musisz zrobić Ty (produkcja, hasło, telefon).
+6. **`/dev-pr`** - tworzy PR, czeka na recenzję bota, prowadzi tury poprawek i zapisuje, czego nasze review nie złapało.
+   Raporty podają gotową komendę `/dev-pr 3 --bez-merge`: tury idą same, a gdy wszystkie warunki merge'a są spełnione,
+   komenda kończy się jednym pytaniem, czy mergować.
+   Bot recenzji (CodeRabbit, konfiguruje go `/coderabbit-setup`) jest opcjonalny: `/dev-pr --bez-bota` prowadzi PR do merge'a bez niego
+   (PR, CI, krótkie review zmian po archiwizacji, merge).
 
 Szczegóły każdego kroku są w plikach skilli (`.claude/skills/<nazwa>/SKILL.md`) i workflowów (`.claude/workflows/`).
 
@@ -67,7 +76,8 @@ Wszystko instalujesz **w projekcie**, nie globalnie na koncie, więc inne Twoje 
 5. Otwórz **nową** sesję Claude Code i wpisz `/dev-brainstorm` albo `/dev-plan`.
 
 Aktualizacja szablonu w projekcie: `/sync-template` (zaciąga zmiany z tego repo, nadpisywane pliki trafiają do `.claude/.backups/`).
-Po niej zacznij nową sesję - skille i instrukcje wczytują się na starcie.
+Po niej zacznij nową sesję - skille i instrukcje wczytują się na starcie. Gdy aktualizacja zmienia sam skrypt synchronizacji
+(raport wymienia `sync-template.sh`), uruchom `/sync-template` drugi raz: pierwszy bieg idzie jeszcze starym skryptem z projektu.
 
 ## Wymagania
 
@@ -82,6 +92,7 @@ autopilota, **UWAGA** nie blokuje.
 | agent-browser (globalnie) | plan ma scenariusze `[E2E]` | `npm install -g agent-browser && agent-browser install` |
 | jq | hook projektu go woła | `brew install jq` |
 | Dynamic Workflows | zawsze | `/config` → Dynamic workflows: `true` |
+| CodeRabbit (aplikacja GitHub) | opcjonalnie: bot recenzji PR dla `/dev-pr` | `/coderabbit-setup`; bez bota `/dev-pr --bez-bota` (wybór zapisuje się w `.claude/projekt.json`) |
 
 ## Bramki domknięcia
 
@@ -114,7 +125,7 @@ nie da się wykonać w trakcie runu, trafia do Twojej listy ręcznego sprawdzeni
 
 | Katalog | Zawartość |
 |---|---|
-| `.claude/skills/` | pipeline `dev-*`, skille stacku (React/Tailwind, Supabase, UX/UI, bezpieczeństwo, Sentry) i narzędziowe (`agent-browser`, `makieta`, `coderabbit-setup`, `sync-template`, `weryfikacja-setup`, `zroastuj-mnie`, `coolify-manager`) |
+| `.claude/skills/` | pipeline `dev-*`, skille stacku (React/Tailwind, Supabase, UX/UI, bezpieczeństwo, Sentry) i narzędziowe (`agent-browser`, `makieta`, `coderabbit-setup`, `sync-template`, `weryfikacja-setup`, `coolify-manager`) |
 | `.claude/agents/` | buildery warstw (z wariantami Figma), reviewerzy osi, tester E2E, research i klasy ról pipeline'u |
 | `.claude/workflows/` | orkiestratory `-wf` w JS: autopilot, execute, review, compound, complete, PR |
 | `.claude/scripts/` | logika deterministyczna z testami: doctor, bramki, plan, dossier review, E2E, wiedza, telemetria |

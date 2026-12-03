@@ -8,9 +8,13 @@ scenariusza wchodzi w pętlę fix jako finding P2 typ E2E. Cały przepis uruchom
 **Dwa przypadki (PANEL-WEJSCIE §2 pkt 6):**
 - **Środowisko niesprawne NA STARCIE** → **STOP w bootstrapie, przed fazą 1**, z komendą naprawy.
   Dotyczy zadania z niezaznaczonymi `[E2E]`, gdy repo nie ma `.env.e2e` albo sprawdzenie pada (plik poza
-  `.gitignore`, brak kluczy bazy e2e, ta sama baza co dev, zmieniona wypchnięta migracja, niedziałający
+  `.gitignore`, brak kluczy bazy e2e, brak tabeli markera przy seedach z jej guardem, ta sama baza co dev, zmieniona wypchnięta migracja, niedziałający
   agent-browser, serwer nie wstaje). Bez cichej degradacji: brak środowiska nie udaje świadomej rezygnacji.
   Świadomy opt-out: zmień marker `[E2E]` → `[Manual]` w pliku zadań (scenariusz wykonasz w smoke'u operatora).
+- **Seed nie wchodzi na bazę e2e w trakcie runu** (`psql` kończy go błędem z powodu połączenia, uprawnień, guardu bazy
+  albo brakującej migracji) → STOP z naprawą, nie `[Manual]`: scenariusz bez danych nie jest testem do odegrania ręcznie.
+  Review fazy zostaje otwarte, a świeży run po naprawie powtarza je z testerem. Błąd SQL w seedzie napisanym w tej fazie
+  to defekt do fixa.
 - **Test niewykonalny W TRAKCIE runu** (serwer padł, limit usługi zewnętrznej, popup OAuth, tester nie dał
   przebiegu) → linia `[E2E]` przechodzi na `[Manual]` z powodem `(MANUAL — <przyczyna>: <powód>)`,
   **run idzie dalej**, pozycja trafia do smoke'u operatora (`docs/operator/…-smoke.md`). Każda faza ze scenariuszami
@@ -43,7 +47,7 @@ Baza e2e (projekt z katalogiem `supabase/` albo z kluczami `SUPABASE_E2E_*`) wym
 `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (albo legacy `VITE_SUPABASE_ANON_KEY`), `SUPABASE_E2E_DB_URL`, `SUPABASE_E2E_SERVICE_ROLE_KEY`,
 `E2E_TEST_EMAIL`, `E2E_TEST_PASSWORD`. Opcjonalnie `SUPABASE_ACCESS_TOKEN` (Supabase → Account → Access Tokens):
 lint advisors (RLS, `search_path`, indeksy) bazy e2e po wgraniu migracji każdej fazy — wynik dostaje reviewer security; bez tokenu
-security sprawdza migracje ręcznie. Token daje dostęp do całego konta Supabase i nie trafia do procesu aplikacji. Ref projektu
+security sprawdza migracje ręcznie. Token daje dostęp do całego konta Supabase i nie trafia do procesu aplikacji. Trzymaj go wyłącznie w `.env.e2e`, nie w profilu shella (`~/.zshrc`): zmienną ze środowiska shella widzi każda sesja i każdy agent, także w projektach bez Supabase — doctor zgłasza ją wtedy jako UWAGA (to samo dla `EXPO_TOKEN`). Ref projektu
 advisors bierze z `VITE_SUPABASE_URL` (`https://<ref>.supabase.co`) albo z `SUPABASE_E2E_PROJECT_REF`. Guard tożsamości: `VITE_SUPABASE_URL` z `.env.e2e` musi się różnić od
 `.env` / `.env.local`. Projekt bez bazy e2e (np. serwis Node na wspólnym stagingu) ustawia tylko `E2E_URL`
 i `E2E_START`; db-sync wtedy się nie uruchamia. Wzór: `.claude/templates/e2e-env/.env.e2e.example`.
@@ -79,6 +83,7 @@ zatrzymuje się przed fazą N, dopóki pozycja jest nieodhaczona.
 
 ```
 Bootstrap:    e2e:start  — e2e.mjs start: scenariusze [E2E] i makiety zadania, sprawdzenie .env.e2e,
+                           z bazą e2e login kontem E2E_TEST_EMAIL (brak konta → założenie kluczem service_role),
                            start serwera w tle (PID i log w /tmp/autopilot-e2e-<projekt>.*).
                            Niesprawne środowisko przy [E2E] = STOP przed fazą 1 z naprawą ze skryptu.
 Per faza:     db-sync    — tylko z bazą e2e: e2e.mjs suma (migrations.sum), supabase db push na bazę e2e
@@ -110,7 +115,7 @@ Zrób one-time setup środowiska E2E wg .claude/templates/e2e-env/README.md:
 5. Sprawdź `node .claude/scripts/e2e/e2e.mjs sprawdz --zadanie <dowolne zadanie z [E2E]>` i że serwer
    z `E2E_START` (domyślnie `<pm> run dev -- --mode e2e --port 5174`) celuje w bazę e2e (otwórz E2E_URL,
    zaloguj kontem testowym).
-6. Na koniec smoke: curl do URL projektu e2e + `supabase db push --db-url ...`
+6. Na koniec smoke: curl do URL projektu e2e + `supabase db push --db-url ... --include-all --yes`
    na pustą bazę (zaaplikuje WSZYSTKIE migracje od zera — to też test, czy
    łańcuch migracji jest kompletny!) i pokaż mi raport co działa, a co wymaga
    mojej ręki.
@@ -169,9 +174,12 @@ bojowy tej fazy.
   autopilot go użyje i ostrzeże w logu — flow mogą gadać z bazą dev. Ubij własny dev server przed runem
   (albo trzymaj go na innym porcie niż `E2E_URL`).
 - **Reset danych**: db-sync nie robi `db reset` — czyszczenie zostawione seedom
-  (idempotencja). Gdy baza e2e „zgnije", zresetuj ręcznie: `supabase db reset --db-url ...`.
+  (idempotencja). Gdy baza e2e „zgnije", zresetuj ręcznie: `supabase db reset --db-url ... --yes`.
 - **Connection string „direct" jest IPv6-only** — w sieci bez IPv6 psql/db push wiszą na
   timeout. Używaj session poolera (IPv4, port 5432, wspiera migracje) — wzór w `.env.e2e.example`.
+- **Supabase CLI 3** (od 2026-11-02): zmiana hostowanej bazy bez terminala (agent, CI) wymaga `--yes`, `echo Y |`
+  nic nie potwierdza; `--db-url` działa w v2 i v3 (w v3 z ostrzeżeniem, usunięte w v4 — zamiennik `--remote=<url>`);
+  `--password` przy URL bazy kończy się błędem — hasło idzie w URL. Przewodnik: https://supabase.com/docs/guides/local-development/cli/migrating-to-v3
 - **Stary Supabase CLI potrafi mieć zepsute tworzenie projektu** (np. 2.67.1 — wybór regionu);
   przy dziwnych błędach najpierw `brew upgrade supabase`.
 - **Seedy muszą wstawiać WSZYSTKO, czego flow potrzebuje** — świeża baza e2e nie ma danych

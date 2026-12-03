@@ -17,6 +17,7 @@ const SMOKE_RESULT = {
     plik: { type: 'string', description: 'sciezka docs/operator/<data>-<zadanie>-smoke.md ("" gdy nic do sprawdzenia recznie)' },
     pozycje: { type: 'integer', description: 'liczba checkboxow do recznego sprawdzenia' },
     e2eNieuruchomione: { type: 'integer', description: 'ile [E2E] z zadania pozostalo NIEZAZNACZONYCH (powinno byc 0 po completion-gate)' },
+    decyzje: { type: 'integer', description: 'ile pozycji ma sekcja "Decyzje przed PR" (wiersze sekcji "## Decyzje operatora" z known-issues); 0 gdy sekcji nie ma' },
     zrodla: { type: 'array', items: { type: 'string' }, description: 'skad zebrano pozycje (sekcje/pliki)' },
     zmienne: { type: 'string', description: 'ostatnia linia stdout ostatniego `zmienne.mjs` 1:1 (JSON w jednej linii)' },
   },
@@ -41,8 +42,9 @@ const COMPLETE_RESULT = {
       required: ['plik', 'claudeMd'],
     },
     rozmiarPr: { type: 'string', description: 'ostatnia linia stdout `czesci.mjs` po commicie 1:1 (JSON w jednej linii)' },
+    otwarte: { type: 'string', description: 'ostatnia linia stdout `smoke/otwarte.mjs --zadanie` 1:1 (JSON w jednej linii)' },
   },
-  required: ['archiwum', 'pliki', 'commit', 'decyzje', 'rozmiarPr'],
+  required: ['archiwum', 'pliki', 'commit', 'decyzje', 'rozmiarPr', 'otwarte'],
 }
 
 const DOPISEK_RESULT = {
@@ -139,30 +141,52 @@ function uwagaZmiennych(smoke) {
 // PR wieloczesciowy (P20 S2, vibersi etap 3: 172 pliki do recenzji, podzial reczny po fazie 3 = 93 / 121). Czesci mierzy
 // czesci.mjs na commitach konca faz; tabela trafia do podsumowania, z niej `/dev-pr --czesc N` bierze commity ciecia.
 // Wynik: { uwaga } (UWAGA dla operatora albo informacja o czesciach) i { sekcja } (tabela do podsumowania; null = jeden PR).
+// Komenda wysylki to tryb autonomiczny bez merge'a (`/dev-pr 3 --bez-merge --czesc N`): `/dev-pr --czesc N` pytal po kazdej turze
+// (piszemy_wirale 08.11), a liczba tur bez --bez-merge merguje bez pytania.
 function czesciPr(czesci, nazwaZadania) {
   const komenda = `node .claude/scripts/pr/czesci.mjs --zadanie docs/completed/${nazwaZadania}`
   if (!czesci) return { uwaga: `UWAGA: części PR niezmierzone (wynik czesci.mjs nieczytelny) — sprawdz: \`${komenda}\``, sekcja: null }
   const lista = czesci.czesci
   const opis = lista.map((c) => `część ${c.czesc}: fazy ${c.fazy} (${c.doRecenzji})`).join(', ')
   // Jeden PR do progu wlacznie (P19), czesc PR wieloczesciowego ponizej progu (czesci.mjs).
-  const zaDuza = lista.some((c) => (lista.length === 1 ? c.doRecenzji > PROG_PLIKOW_PR : c.doRecenzji >= PROG_PLIKOW_PR))
+  // Projekt bez bota recenzji (czesci.mjs: bezBota z .claude/projekt.json): prog to limit bota, rozmiar nie jest uwaga.
+  const zaDuza = czesci.bezBota !== true && lista.some((c) => (lista.length === 1 ? c.doRecenzji > PROG_PLIKOW_PR : c.doRecenzji >= PROG_PLIKOW_PR))
   const uwaga = zaDuza || czesci.uwaga
     ? `UWAGA: ${czesci.uwaga || (lista.length === 1 ? `PR powyżej progu ${PROG_PLIKOW_PR} plików do recenzji bota` : `część z ${PROG_PLIKOW_PR} lub więcej plikami do recenzji bota (część ma mieć mniej)`)} — ${opis}`
-    : lista.length > 1 ? `PR w ${lista.length} częściach: ${opis} — commity cięcia w podsumowaniu, wysyłka: \`/clear\`, potem \`/dev-pr --czesc 1\`` : null
+    : lista.length > 1 ? `PR w ${lista.length} częściach: ${opis} — commity cięcia w podsumowaniu, po smoke'u: \`/clear\`, potem \`/dev-pr 3 --bez-merge --czesc 1\`` : null
   if (lista.length === 1) return { uwaga, sekcja: null }
   const skrot = (sha) => String(sha).slice(0, 12)
   const zrodlo = czesci.zrodlo === 'plan' ? 'sekcja „Części PR” planu' : 'pomiar na końcach faz'
   const sekcja = [
-    `PR w ${lista.length} częściach (cięcie: ${zrodlo}; pliki do recenzji bota po filtrach .coderabbit.yaml, próg ${PROG_PLIKOW_PR}).`,
+    czesci.bezBota === true
+      ? `PR w ${lista.length} częściach (cięcie: ${zrodlo}; projekt bez bota recenzji, liczba plików informacyjnie).`
+      : `PR w ${lista.length} częściach (cięcie: ${zrodlo}; pliki do recenzji bota po filtrach .coderabbit.yaml, próg ${PROG_PLIKOW_PR}).`,
     '',
     '| Część | Fazy | Od | Do | Plików do recenzji |',
     '|---|---|---|---|---|',
     ...lista.map((c, i) => `| ${c.czesc} | ${c.fazy} | ${skrot(c.od)} | ${i === lista.length - 1 ? 'czubek gałęzi' : skrot(c.do)} | ${c.doRecenzji} |`),
     '',
-    `Wysyłka: \`/clear\`, potem \`/dev-pr --czesc 1\`; po merge'u każdej części \`/clear\` i następna, do \`/dev-pr --czesc ${lista.length}\` (rebase na główną gałąź).`,
+    `Wysyłka po smoke'u: \`/clear\`, potem \`/dev-pr 3 --bez-merge --czesc 1\`; po merge'u każdej części \`/clear\` i następna, do \`/dev-pr 3 --bez-merge --czesc ${lista.length}\` (rebase na główną gałąź).`,
   ].join('\n')
   return { uwaga, sekcja }
 }
+// Punkt 40, krok 6 (punkt 45): raport konczyl sie zdaniem modelu „zamkniete w calosci”, choc smoke mial otwarte pozycje.
+// Zdanie o otwartych sprawach bierzemy 1:1 z otwarte.mjs (liczy pliki); brak wyniku = null i uwaga, nie zgadywanie.
+// Pad autora smoke'u (weryfikacja partii 2026-11-11, punkt 49): otwarte.mjs widzi brak pliku i mowi „brak (bez smoke'u…”, tak samo
+// jak przy zadaniu bez pozycji — raport autopilota oglaszal wtedy „Otwarte: brak” i podawal komende PR, choc pozycje
+// „Operator checklist” i [Manual] nigdzie nie trafily. `bezListy` = nazwa zadania, gdy autor padl: zdanie mowi to wprost.
+function zdanieOtwartych(tekst, bezListy = null) {
+  if (bezListy) return `Otwarte: nieznane — lista smoke'u nie powstala (autor smoke'u padl), pozycje do sprawdzenia nie sa policzone; wygeneruj ja: /dev-docs-complete ${bezListy}.`
+  const linia = String(tekst || '').trim().split('\n').pop() || ''
+  let w = null
+  try {
+    w = JSON.parse(linia)
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e
+  }
+  return w && w.ok === true && typeof w.zdanie === 'string' && w.zdanie.startsWith('Otwarte: ') ? w.zdanie : null
+}
+
 // ── Koniec archiwum ───────────────────────────────────────────────────────
 
 // smokeStatus liczony w JS (agent archiwizacji nie wie tego lepiej niz orkiestrator):
@@ -193,19 +217,21 @@ Zbierz WYLACZNIE to, czego automat nie sprawdzil:
 2. Scenariusze z markerem [Manual] (z *-zadania.md i z planu technicznego wskazanego w "Plan techniczny:").
 3. Findingi typu OPERATOR z review-faza-*.md — tylko jako wzbogacenie krokow pozycji z (1); pozycja spoza (1)
    wchodzi wylacznie, gdy w zadaniach nie ma jej wcale (dopasowanie po IU-K / pliku / ekranie). Warunki
-   srodowiskowe (dev server w trybie e2e, seedy na projekt e2e) NIE sa pozycjami smoke'u: uruchomienie apki
-   to tylko check "aplikacja wstaje (dev server)" w sekcji 0; kroki pod przebieg E2E pomin calkowicie
+   srodowiskowe (serwer aplikacji w trybie e2e, seedy na projekt e2e) NIE sa pozycjami smoke'u: uruchomienie apki
+   to tylko check startu aplikacji w sekcji 0 (tresc: .claude/skills/dev-docs-complete/references/stack.md,
+   sekcja „Smoke operatora”); kroki pod przebieg E2E pomin calkowicie
    (smoke leci na projekcie GLOWNYM, nie e2e).
 4. Otwarte wpisy z docs/active/${nazwaZadania}/known-issues.md (jesli plik istnieje) i otwarte [P1]/[P2] z
    "## Do poprawy po review fazy N". Z known-issues sekcje "## P3 faza N" pomin — nity zostaja w known-issues
-   (opis PR, bot), smoke ich nie sprawdza. "Otwarte" = poza sekcja "## Zamkniete"; gdy sekcji nie ma — pomin wpisy,
+   (opis PR, bot), smoke ich nie sprawdza. Sekcje "## Decyzje operatora" tez tu pomin: jej wiersze obsluguje punkt 7. "Otwarte" = poza sekcja "## Zamkniete"; gdy sekcji nie ma — pomin wpisy,
    ktore same lub pozniejsza faza oznaczaja jako ZAMKNIETY/naprawione. Z OBU zrodel bierz WYLACZNIE wpisy
    opisujace zachowanie na ekranie/w przegladarce lub flow do recznego przejscia; notatki srodowiskowe, dane
    testowe i pulapki narzedziowe pomin.
 4b. Scenariusze [E2E] przeniesione w trakcie runu na [Manual] (srodowisko padlo, limit zewnetrzny, harness, pad testera — automat
    ich nie wykonal): \`node .claude/scripts/e2e/e2e.mjs lista-manual --zadanie docs/active/${nazwaZadania}\` (JSON: pozycje z faza,
    tresc, przyczyna, powod). Sekcja "## E2E do odegrania recznie (srodowisko w trakcie runu)" na poczatku dokumentu, po czerwonych
-   flagach z (5): jeden checkbox na pozycje — scenariusz i oczekiwany stan z tresci linii, powod ("<przyczyna>: <powod>").
+   flagach z (5): jeden checkbox na pozycje — scenariusz i oczekiwany stan z tresci linii, powod ("<przyczyna>: <powod>";
+   powod bywa skrocony z "…") i pelny powod: docs/completed/${nazwaZadania}/review-faza-<faza>.md, sekcja "Bookkeeping checkboxow".
    To nie jest czerwona flaga: run swiadomie oddal je czlowiekowi. W sekcjach ekranow ich nie powtarzaj.
 5. CZERWONA FLAGA: niezaznaczone checkboxy [E2E] (\`grep -nE '^- \\[ \\].*\\[E2E\\]' docs/active/${nazwaZadania}/*-zadania.md | grep -vE 'Operator:|\\[P[123]\\]'\`
    — ten sam grep co completion-gate autopilota; kopie "Operator:" w Operator checklist i pozycje findingow [P1]/[P2]/[P3] w "Do poprawy" nie sa scenariuszami;
@@ -215,33 +241,56 @@ Zbierz WYLACZNIE to, czego automat nie sprawdzil:
 6. ZMIENNE SRODOWISKA dodane w galezi: \`node .claude/scripts/smoke/zmienne.mjs\` (JSON: zmienne[] z nazwa i zrodla plik:linia —
    z .env*.example i uzyc w kodzie, takze dodane odchyleniem w fazach, ktorych plan nie wymienia). Kazda zmienna to checkbox
    w sekcji "0. Przygotowanie": nazwa, gdzie ja ustawic (lokalnie albo w zmiennych runtime deployu) i zrodlo — wartosci nigdy.
+7. DECYZJE OPERATORA: wiersze sekcji "## Decyzje operatora" z docs/active/${nazwaZadania}/known-issues.md — kazdy wiersz, takze bez skutku
+   na ekranie (brak pliku albo sekcji = brak decyzji). To sprawy, ktorych automat nie rozstrzygnal, bo naprawa wykracza poza plan.
+   Kazdy wiersz to jedna pozycja sekcji "## Decyzje przed PR". Sekcja stoi na poczatku dokumentu, przed czerwonymi flagami z (5):
+   naprawa po decyzji zmienia kod, ktory operator sprawdza w dalszych sekcjach. Dla kazdego wiersza przeczytaj kod pod plik:linia
+   i zapisz pozycje wg ukladu ze skilla: pytanie jednym zdaniem po polsku, miejsce (plik:linia), 2–3 opcje ze skutkiem dla uzytkownika
+   na ekranie (jedna z opcji to zawsze „zostaw jak jest”) i czesc PR, w ktorej lezy plik (tabela czesci; zadanie bez czesci: bez tego pola).
+   Wiersz ze znacznikiem "autopilot" to wybor, ktory builder juz wprowadzil przy sprzecznosci zrodel planu (punkt 41): opcja
+   „zostaw jak jest” opisuje ten wybor (co uzytkownik widzi dzis), druga opcja — zrodlo, ktore przegralo (np. tekst ze scenariusza).
+   Skutku, ktorego nie da sie ustalic z kodu, nie zgadujesz: piszesz „skutek do ustalenia” i co sprawdzic. Wiersza nie pomijasz,
+   nie laczysz z innym i nie przenosisz do „Znanych problemow”; liczbe pozycji zwracasz w polu decyzje.
 
 DEDUP: kazdy temat raz — Test [Manual] z IU, jego kopia w Operator checklist i wzmianka w findingu OPERATOR
 to JEDEN checkbox w sekcji ekranu; kroki scal, nie powielaj.
 
-Jesli po zastosowaniu hierarchii (1)-(6) nie ma ANI JEDNEJ pozycji — nie tworz pliku, zwroc plik:"" i pozycje:0, a w zmienne
+Jesli po zastosowaniu hierarchii (1)-(7) nie ma ANI JEDNEJ pozycji — nie tworz pliku, zwroc plik:"" i pozycje:0, a w zmienne
 ostatnia linie stdout \`zmienne.mjs\` z kroku 6.
 
 DANE DO NAGLOWKA I SEKCJI 0 — NIE uruchamiaj testow ani scenariuszy E2E (wynik juz jest w artefaktach):
-- <N> testow: docs/active/${nazwaZadania}/.autopilot-state.json -> walidacjaWynik.testy ("PASS X/Y"); brak -> "testy zielone wg walidacji koncowej" bez liczby.
+- <N> testow: docs/active/${nazwaZadania}/.autopilot-state.json -> pole walidacjaTesty ("PASS X/Y"); brak -> "testy zielone wg walidacji koncowej" bez liczby.
 - <M> scenariuszy E2E: \`grep -hE '^- \\[x\\].*\\[E2E\\]' docs/active/${nazwaZadania}/*-zadania.md | grep -vcE 'Operator:|\\[P[123]\\]'\` (bez kopii "Operator:" i pozycji findingow; brak trafien = 0).
-- marker projektu glownego / ref e2e: TYLKO pierwsze 6 znakow hosta: \`grep -ohE 'SUPABASE_URL=https://[a-z0-9]{6}' .env .env.local .env.e2e 2>/dev/null\`.
+- marker projektu glownego / ref e2e: TYLKO pierwsze 6 znakow hosta: \`grep -ohE 'SUPABASE_URL=(https://[a-z0-9]{6}|http://(127\\.0\\.0\\.1|localhost))' .env .env.local .env.e2e 2>/dev/null\`.
+  Marker pochodzi WYLACZNIE z wyniku tego polecenia. Plik bez trafienia albo brak pliku: wpisz "brak <plik> — ustal projekt przed startem", bez markera.
+  Trafienie \`http://127.0.0.1\` albo \`http://localhost\` to baza lokalna (\`supabase start\`): wpisz "baza lokalna (supabase start)" zamiast markera
+  i w sekcji 0 zamiast wskazania projektu dev dajesz \`- [ ] Lokalny Supabase działa: \`supabase status\`\` (pilot mobile run 5: projekt bez .env dostawal pozycje o projekcie dev).
 - nazwa zmiennej z haslem konta testowego: TYLKO nazwy: \`grep -oE '^[A-Z0-9_]*(PASSWORD|PASS|HASLO)[A-Z0-9_]*=' .env .env.local .env.e2e 2>/dev/null | cut -d= -f1 | sort -u\`.
 ZAKAZ cat/Read calego .env* — nigdy nie wczytuj wartosci sekretow do kontekstu.
 
 W przeciwnym razie zapisz docs/operator/<YYYY-MM-DD>-${nazwaZadania}-smoke.md (data z \`date +%F\`,
 \`mkdir -p docs/operator\`) wedlug ukladu ze skilla: naglowek ze statusem, akapit "dlaczego to nie jest
-formalnosc", sekcja "0. Przygotowanie" (ktory projekt/baza po markerze; jak uruchomic apke; jakie dane/konta
+formalnosc", sekcja "Decyzje przed PR" (gdy zrodlo 7 ma wiersze), sekcja "0. Przygotowanie" (ktory projekt/baza po markerze; jak uruchomic apke; jakie dane/konta
 potrzebne), potem sekcje per wymaganie/ekran w kolejnosci przechodzenia apki (nie per faza) z checkboxami,
-kazdy z konkretnym oczekiwanym wynikiem. Pozycje wymagajace fizycznego urzadzenia (np. realny telefon
+kazdy z konkretnym oczekiwanym wynikiem. ODSYLACZE w smoke'u do plikow zadania pisz jako docs/completed/${nazwaZadania}/…:
+operator czyta smoke po archiwizacji, a docs/active/${nazwaZadania}/ juz wtedy nie istnieje (punkty wizualne maja wlasny format nizej). Pozycje wymagajace fizycznego urzadzenia (np. realny telefon
 zamiast mobilnego viewportu) oznacz **[fizyczne urządzenie]**.
+Pozycja, której nie da się sprawdzić przed wysłaniem PR, bo czeka na merge albo wdrożenie (migracje na dev i produkcji, zmienne w ustawieniach deployu, staging, produkcja), ma w linii checkboxa dopisek „(po deployu)”: skrypt otwartych spraw liczy ją osobno, a /dev-pr nie pyta o nią przed wysłaniem PR.
+Sam naglowek sekcji ("Przed wdrozeniem i po merge'u", "Staging") nie wystarcza: skrypt czyta tylko linie checkboxow (vibersi audyt-paczki-1-2: 5 takich pozycji policzonych jako 0 po deployu).
+PR WIELOCZESCIOWY: pozycje przypisuj do czesci, w ktorej kod faktycznie wchodzi (sprawdz plik w tabeli czesci, nie w tekscie planu; aa-exam: pole z czesci 4 w sekcji po deployu czesci 3). Przed merge'em kazdej
+czesci pozycja: przejscie kluczowego flow na stanie tej czesci, lokalnie. Odhaczanie miedzy czesciami: plik smoke'u lezy na \`feature/<zadanie>\`, commit lokalny tam jedzie z ostatnia czescia.
+ZMIANA SCHEMATU BEZ TRANSAKCJI (\`db:push\` i podobne): pozycja przed wdrozeniem to podglad SQL i sprawdzenie danych pod KAZDE nowe ograniczenie z tego podgladu, nie tylko to z planu.
 PUNKTY WIZUALNE: Punktem wizualnym jest pozycja ze źródeł (1)–(6), która porównuje ekran z makietą, gdy \`docs/active/<zadanie>/visual-diff/<ekran>-figma.png\` istnieje; W×H to wymiary makiety z tabeli SPEC.md albo nagłówka \`ekrany/<ekran>.md\`, ze znakiem ×. Punkt wizualny ma postać „- [ ] <Urządzenie>[, <stan>]: \`<trasa>\` obok \`visual-diff/<ekran>-figma.png\` (viewport <W>×<H>) → Wejście: <adres z przykładowym slugiem z seeda i co kliknąć>. Porównaj: <2–4 konkretne elementy z makiety albo SPEC>. Stany: <każdy stan i jak go wywołać: panel „Sieć”, konto, dane; „brak” dla ekranu bez stanów>”: trasa w backtickach z przykładowym slugiem z seeda (bez znanej trasy „<opis wejścia> obok …”), jedna makieta na punkt, viewport bez dwukropka, bez ogólników typu „zgodne z makietą”.
-Przed pierwszym punktem wizualnym smoke'u stoi zdanie: "Punkty wizualne przejdziesz narzędziem makiet: w sesji smoke'u wpisz /makieta."
-Na koncu sekcja "Jak kontynuowac w nowej sesji" z jedna ramka do wklejenia jako pierwsza wiadomosc. W smoke'u z punktami wizualnymi
-ramka ma zdanie "Przy punktach wizualnych uruchom /makieta; przed /clear zatrzymaj narzędzie (makieta.mjs stop)." przed zdaniami koncowymi. Ramka konczy sie zdaniami:
-"Po ostatnim punkcie zakończ linią „Następny krok: /clear, potem /dev-pr --czesc 1” (podsumowanie zadania bez sekcji „Części PR”:
-„Następny krok: /clear, potem /dev-pr”). /dev-pr w tej sesji nie uruchamiaj." — smoke i PR w jednej sesji kosztuja kilka razy wiecej.
-Jesli w projekcie istnieje wczesniejszy docs/operator/*-smoke.md — trzymaj sie jego ukladu sekcji.
+Przed pierwszym punktem wizualnym smoke'u stoi zdanie z .claude/skills/dev-docs-complete/references/stack.md, sekcja „Punkty wizualne”.
+Na koncu sekcja "Jak kontynuowac w nowej sesji" w ukladzie ze skilla, bez ramki do wklejania: sesje smoke'u prowadzi skill /dev-smoke
+(decyzje, krotkie review poprawek, agent wykonuje pozycje sam poza wyjatkami dla czlowieka, commit pliku smoke'u). Sekcja ma zdania:
+"\`/clear\`, potem \`/dev-smoke ${nazwaZadania}\`. Sesja zaczyna od „Decyzji przed PR”, potem sama przechodzi listę i zatrzymuje
+się tylko przy pozycjach dla człowieka. Kończy się linią „Następny krok: /clear, potem /dev-pr 3 --bez-merge --czesc 1”
+(zadanie bez części PR: „Następny krok: /clear, potem /dev-pr 3 --bez-merge”); /dev-pr w sesji smoke'u nie rusza." — smoke i PR w jednej
+sesji kosztuja kilka razy wiecej (vibersi etap 4).
+Jesli w projekcie istnieje wczesniejszy docs/operator/*-smoke.md — trzymaj sie jego ukladu sekcji. Bierzesz z niego tylko uklad:
+markerow projektow, adresow, kont ani krokow srodowiska nie przepisujesz, bo opisuja srodowisko z dnia tamtego smoke'u.
+Wyjatek ukladu: sekcja "Jak kontynuowac w nowej sesji" zawsze wg zdan wyzej, bo starsze smoke'i maja dluga ramke do wklejania.
 
 W CALYM pliku zadnych wartosci hasel/tokenow/kluczy — takze gdy cytujesz known-issues lub review;
 zastap nazwa zmiennej lub fraza "<haslo w .env.e2e>". E-mail konta testowego moze zostac.
@@ -249,9 +298,9 @@ zastap nazwa zmiennej lub fraza "<haslo w .env.e2e>". E-mail konta testowego moz
 KONTROLA ZMIENNYCH po zapisie pliku: \`node .claude/scripts/smoke/zmienne.mjs --smoke <plik>\`. Kod 1 = pole braki: zmienne,
 ktorych nazwy nie ma w pliku — dopisz je wedlug kroku 6 i uruchom kontrole ponownie. Nie konczysz, dopoki kod nie jest 0;
 ostatnia linie stdout ostatniej kontroli zwracasz w polu zmienne.
-Kontrola makiet po zapisie pliku: \`node .claude/scripts/makieta/makieta.mjs sprawdz --smoke <plik> --pola\`. Kod 1 = pole problemy (linie spoza formatu albo bez PNG makiety) — popraw wskazane linie i uruchom kontrolę jeszcze raz; smoke bez punktów wizualnych daje kod 0.
+Kontrola makiet po zapisie pliku: wg .claude/skills/dev-docs-complete/references/stack.md, sekcja „Punkty wizualne”.
 
-Nie wymyslaj pozycji spoza zrodel (1)-(6). Nie modyfikuj *-zadania.md ani raportow review.
+Nie wymyslaj pozycji spoza zrodel (1)-(7). Nie modyfikuj *-zadania.md ani raportow review.
 Zwroc obiekt zgodny ze schematem.`
 
 phase('Smoke operatora')
@@ -265,7 +314,7 @@ if (!smoke) {
 const smokePlik = (smoke && smoke.plik) || ''
 const smokeStatus = !smoke ? 'agent-null' : (smokePlik ? 'plik' : 'brak-pozycji')
 log(`Smoke operatora: ${smokeStatus === 'plik'
-  ? `${smokePlik} (${smoke.pozycje} pozycji${smoke.e2eNieuruchomione ? `, UWAGA: ${smoke.e2eNieuruchomione} [E2E] nieuruchomionych` : ''})`
+  ? `${smokePlik} (${smoke.pozycje} pozycji${smoke.decyzje ? `, w tym decyzji przed PR: ${smoke.decyzje}` : ''}${smoke.e2eNieuruchomione ? `, UWAGA: ${smoke.e2eNieuruchomione} [E2E] nieuruchomionych` : ''})`
   : smokeStatus === 'brak-pozycji'
     ? 'brak pozycji do recznego sprawdzenia — plik nie powstal'
     : 'agent padl 2x — plik NIE powstal, pozycje Operator checklist/[Manual] NIE zostaly przeniesione; wygeneruj recznie: /dev-docs-complete ' + nazwaZadania}`)
@@ -341,6 +390,8 @@ ${szkieletDecyzji(nazwaZadania)}   Tresc: sekcje "## Decyzje" i "## Do CLAUDE.md
    Jesli git commit nie powiedzie sie lub nie ma zmian — zwroc commit: "" i opisz powod w rezultaty (nie przerywaj archiwizacji).
 9. Czesci PR-a: \`node .claude/scripts/pr/czesci.mjs --zadanie docs/completed/${nazwaZadania}\` -> rozmiarPr = ostatnia linia stdout 1:1
    (JSON w jednej linii), bez zmian — takze przy kodzie 1 (czesc za duza) i 3 (wyjatek).
+10. Otwarte sprawy: \`node .claude/scripts/smoke/otwarte.mjs --zadanie ${nazwaZadania}\` -> otwarte = ostatnia linia stdout 1:1
+   (JSON w jednej linii), bez zmian — takze przy kodzie 3 (wyjatek). Liczb z tego wyniku nie przepisujesz do podsumowania sam.
 
 NIE uruchamiaj /dev-compound (zrobi to orkiestrator). Dzialaj autonomicznie.
 Zwroc obiekt zgodny ze schematem CompleteResult (commit = hash z kroku 8 lub "").`,
@@ -352,7 +403,10 @@ if (!wynik) {
 
 // Uwagi archiwizacji liczone w JS: brak pliku decyzji psuje krok CLAUDE.md po merge'u, a czesc PR ponad progiem omija bot.
 const pr = czesciPr(czesciZWyniku(wynik.rozmiarPr), nazwaZadania)
-const uwagi = [sprawdzDecyzje(wynik.decyzje, nazwaZadania), pr.uwaga, uwagaZmiennych(smoke)].filter(Boolean)
+const otwarte = zdanieOtwartych(wynik.otwarte, smokeStatus === 'agent-null' ? nazwaZadania : null)
+const uwagi = [sprawdzDecyzje(wynik.decyzje, nazwaZadania), pr.uwaga, uwagaZmiennych(smoke),
+  otwarte ? null : `UWAGA: liczba otwartych spraw nieznana — sprawdz: node .claude/scripts/smoke/otwarte.mjs --zadanie ${nazwaZadania}`].filter(Boolean)
+if (otwarte) log(otwarte)
 for (const u of uwagi) log(u)
 if (pr.sekcja && wynik.commit) {
   const dopisek = await agent(
@@ -368,4 +422,4 @@ Potem \`git add docs/completed/${nazwaZadania}/${nazwaZadania}-podsumowanie.md\`
   )
   if (!dopisek || !dopisek.zapisano) log('UWAGA: sekcja „Części PR” nie trafila do podsumowania — jest w wyniku runu (czesciPr); /dev-pr --czesc jej potrzebuje')
 }
-return { ...wynik, uwagi, czesciPr: pr.sekcja, smokeOperatora: smokePlik, smokeStatus }
+return { ...wynik, otwarte, uwagi, czesciPr: pr.sekcja, smokeOperatora: smokePlik, smokeStatus }

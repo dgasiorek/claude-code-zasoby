@@ -6,7 +6,7 @@ Plan ma frontmatter i sekcje poniżej. Sekcje opcjonalne pomijasz, gdy nic nie w
 
 | Sekcja | Zawartość | Kiedy |
 |---|---|---|
-| frontmatter | `title`, `type`, `status: active`, `date`, `origin`, `design_md`, `figma_spec`, `figma_screens`, `operator_prep` | zawsze; cztery ostatnie jako ścieżka albo `null` / `{}` |
+| frontmatter | `title`, `type`, `status: active`, `date`, `origin`, `design_md`, `figma_spec`, `figma_screens`, `operator_prep`, `glebokosc`, `research_zewnetrzny`, `dotyka_ui` | zawsze; `design_md`…`operator_prep` jako ścieżka albo `null` / `{}`; trzy decyzje startowe zawsze wypełnione (opis niżej) |
 | `## Przegląd` | co się zmienia i dlaczego; pierwszy akapit trafia do celu zadania | zawsze |
 | `## Ujęcie problemu` | problem użytkownika lub biznesu, odwołanie do źródła | zawsze |
 | `## Śledzenie wymagań` | lista `- R1. …` | zawsze |
@@ -24,6 +24,18 @@ Plan ma frontmatter i sekcje poniżej. Sekcje opcjonalne pomijasz, gdy nic nie w
 | `## Źródła i referencje` | dokument źródłowy, powiązany kod, PR, docs zewnętrzne | zawsze |
 | `## Rozważane alternatywy`, `## Metryki sukcesu`, `## Zależności techniczne`, `## Analiza ryzyk i mitygacja`, `## Plan dokumentacji`, `## Notatki operacyjne / rolloutowe` | rozszerzenia analizy | Głęboka, gdy realnie pomagają |
 
+## Decyzje startowe we frontmatterze
+
+Trzy pola są źródłem prawdy dla decyzji z początku planowania; zdanie w sesji je ogłasza, ale `plan.mjs sprawdz` czyta pola i daje błąd przy braku albo pustej wartości.
+
+| Pole | Zapis | Krok skilla |
+|---|---|---|
+| `glebokosc` | `Lekka` \| `Standardowa` \| `Głęboka` | 0.6 |
+| `research_zewnetrzny` | `"tak — <powód jednym zdaniem>"` albo `"nie — <powód jednym zdaniem>"` | 1.3 |
+| `dotyka_ui` | `tak` \| `nie` (klasyfikacja z kroku A; IU do buildera UI albo fullstack przy `nie` daje uwagę) | 1.6 |
+
+Plan zadania, które już ma `docs/active/<zadanie>/` (zaplanowane przed tymi polami), dostaje przy ich braku tylko uwagę w bramce gotowości i w `plan.mjs odswiez`.
+
 `## Zależności techniczne` to biblioteki, wersje i kolejność merge'ów; czynności człowieka należą do „Wymagania wstępne operatora”.
 
 ## Pola IU
@@ -34,19 +46,21 @@ Plan ma frontmatter i sekcje poniżej. Sekcje opcjonalne pomijasz, gdy nic nie w
 | `**Cel:**` | jedno zdanie | |
 | `**Wymagania:**` | ID z „Śledzenie wymagań” | |
 | `**Zależności:**` | `Brak`, `IU-K` albo zewnętrzny warunek | |
-| `**Pliki:**` | tabela `\| Akcja \| Plik \| Linie dziś → po \| Wymiary \| Werdykt \|` | jeden plik na wiersz; akcje `Stwórz`, `Modyfikuj`, `Test (unit)`, `Stwórz (e2e seed)` |
+| `**Pliki:**` | tabela `\| Akcja \| Plik \| Linie dziś → po \| Wymiary \| Werdykt \|` | jeden plik na wiersz; akcje `Stwórz`, `Modyfikuj`, `Usuń`, `Test (unit)`, `Stwórz (e2e seed)` |
 | `**Delegate to:**` | `feature-builder-ui` \| `feature-builder-data` \| `feature-builder-fullstack` | bazowe nazwy |
 | `**Makiety:**` | nazwy z `figma_screens` w backtickach, po przecinku; `—` = jednostka nie buduje żadnego ekranu | IU ui/fullstack w planie z makietami; builder dostaje SPEC i PNG tylko tych ekranów |
 | `**Skills in play:**` | `skills:` buildera | dokumentacyjne |
 | `**Podejście:**` | lista decyzji; odwołanie do decyzji z jej treścią w nawiasie | |
 | `**Notatka wykonawcza:**` | jedno zdanie (test-first, characterization-first) | opcjonalne |
 | `**Teksty (verbatim):**` | etykiety i komunikaty dosłownie | gdy IU renderuje zatwierdzone treści |
+| `**Znika z obecnej wersji:**` | `- <element obecnej wersji> (<plik:linia>) — znika \| zostaje (<ID wymagania albo decyzji>)`; `—` = nic nie znika | IU z makietami i wierszem `Modyfikuj`; builder nie przenosi tych elementów z obecnego pliku ani ze wzorca |
 | `**Wzorce do naśladowania:**` | ścieżki istniejącego kodu | |
 | `**Scenariusze testowe:**` | `- [Unit] …`, `- [E2E] \`<flow>\` … → …`, `- [Manual] …` | typ na początku każdej pozycji |
 | `**Weryfikacja:**` | `- <komenda w backtickach> <oczekiwany wynik>`; `- [E2E] \`e2e/<runner>.sh\` — <stan>` dla runnera niebędącego scenariuszem | |
 | `**Operator checklist:**` | `- [ ] <krok człowieka po implementacji>` | opcjonalne |
+| `**Rozmiar:**` | `zostaje w całości (<P> plików, <S> scenariuszy) — <powód>` | obowiązkowe przy IU z co najmniej 8 scenariuszami albo 12 plikami, które zostaje niepodzielona; liczby z chwili decyzji — `sprawdz` daje uwagę, gdy jednostka urośnie ponad nie |
 
-Kolumna „Linie dziś → po” to dwie liczby całkowite ze strzałką (`285 → 260`); plik spoza kodu może mieć `— → —`. Listy pól zaczynają się od `- ` w kolumnie 0; kontynuacja pozycji jest wcięta. Lista wcięta, numerowana, z `*` albo pole drugi raz w tej samej IU — `sprawdz` zgłasza jako błąd z numerem linii.
+Kolumna „Linie dziś → po” to dwie liczby całkowite ze strzałką (`285 → 260`); plik spoza kodu może mieć `— → —`, a wiersz `Usuń` ma `—` po strzałce (`45 → —`). Listy pól zaczynają się od `- ` w kolumnie 0; kontynuacja pozycji jest wcięta. Lista wcięta, numerowana, z `*` albo pole drugi raz w tej samej IU — `sprawdz` zgłasza jako błąd z numerem linii.
 
 ## Przykład planu
 
@@ -63,6 +77,9 @@ design_md: ./docs/DESIGN.md
 figma_spec: null
 figma_screens: {}
 operator_prep: null
+glebokosc: Lekka
+research_zewnetrzny: "nie — repo ma wzorzec serwisu z walidacją, bez nowych zależności i usług zewnętrznych"
+dotyka_ui: tak
 ---
 
 # feat: Notatki do klienta

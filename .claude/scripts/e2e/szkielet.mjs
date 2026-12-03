@@ -1,5 +1,5 @@
 // Generator skilla weryfikacji projektu (P14, PANEL-WEJSCIE §2 pkt 14; wolany przez /weryfikacja-setup): szkielet SKILL.md
-// z faktow repo (parametry .env.e2e, menedzer pakietow, trasy z kodu, konwencja data-testid) i mapa funkcji zasiana z planow
+// z faktow repo (parametry .env.e2e, menedzer pakietow, trasy z kodu, atrybut selektora ze stacku) i mapa funkcji zasiana z planow
 // zrobionych zadan. Launch, Doctor i Cleanup to polecenia e2e.mjs — te same, ktore wola autopilot — wiec skill nie ma
 // wlasnego przepisu na srodowisko. Znaczniki „UZUPEŁNIJ” zostawiaja miejsca, ktore agent generatora wypelnia z kodu
 // i sprawdza w jednym przejsciu na zywo.
@@ -9,6 +9,7 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 
 import { sciezkaPlanu } from '../dossier/dokumenty.mjs'
 import { plikZadania } from '../dossier/zadanie.mjs'
+import { SZKIELET_WERYFIKACJI } from './adapter.mjs'
 import { scalMape, wpisyZPlanu } from './mapa.mjs'
 import { envE2e, konfiguracja, PLIK_ENV } from './srodowisko.mjs'
 import { PLIK_MAPY, PLIK_SKILLA } from './weryfikacja.mjs'
@@ -81,13 +82,14 @@ function plikiKodu(projekt) {
 
 /**
  * Trasy ekranow z kodu: `path: '/x'` (konfiguracja routera), `<Route path="/x">`, trasy wzgledne zagniezdzonego routera, stale
- * `*_PATH`/`*_ROUTE` i katalogi stron app routera Next.js — bez tras API i plikow statycznych.
+ * `*_PATH`/`*_ROUTE`, katalogi stron app routera Next.js i trasy plikowe stacku z adaptera — bez tras API i plikow statycznych.
  * @param {string} projekt
  * @returns {{ trasy: string[], obcieto: number }} posortowane, bez powtorzen; obcieto = trasy ponad limit listy
  */
 export function trasyAplikacji(projekt) {
-  const trasy = new Set()
-  for (const p of plikiKodu(projekt)) {
+  const sciezki = plikiKodu(projekt)
+  const trasy = new Set(SZKIELET_WERYFIKACJI.trasyZPlikow(sciezki, projekt))
+  for (const p of sciezki) {
     const next = STRONA_NEXT.exec(p)
     if (next) trasy.add(`/${next[1].split('/').filter((s) => !/^\(.*\)$/.test(s)).join('/')}`.replace(/\/$/, '') || '/')
     const kod = readFileSync(join(projekt, p), 'utf8')
@@ -99,8 +101,8 @@ export function trasyAplikacji(projekt) {
   return { trasy: ekrany.slice(0, MAKS_TRAS), obcieto: Math.max(0, ekrany.length - MAKS_TRAS) }
 }
 
-/** @param {string} projekt @returns {number} liczba atrybutow data-testid w kodzie */
-const liczTestId = (projekt) => plikiKodu(projekt).reduce((n, p) => n + (readFileSync(join(projekt, p), 'utf8').match(/data-testid=/g)?.length ?? 0), 0)
+/** @param {string} projekt @returns {number} liczba atrybutow selektora ze stacku w kodzie */
+const liczTestId = (projekt) => plikiKodu(projekt).reduce((n, p) => n + readFileSync(join(projekt, p), 'utf8').split(`${SZKIELET_WERYFIKACJI.atrybutSelektora}=`).length - 1, 0)
 
 /** @param {string} projekt @returns {string} */
 function nazwaProjektu(projekt) {
@@ -139,39 +141,34 @@ export function szkieletSkilla(projekt, { wpisowMapy }) {
   return [
     '---',
     'name: weryfikacja',
-    `description: "Weryfikacja aplikacji ${nazwa} na żywo: uruchomienie (Launch), sprawdzenie środowiska (Doctor), prowadzenie aplikacji w przeglądarce (Drive), dowody (Evidence), sprzątanie (Cleanup) i mapa funkcji. Używaj przy scenariuszach [E2E], sprawdzaniu funkcji w działającej aplikacji, odtwarzaniu zgłoszenia i smoke'u operatora."`,
+    `description: "Weryfikacja aplikacji ${nazwa} na żywo: uruchomienie (Launch), sprawdzenie środowiska (Doctor), prowadzenie aplikacji ${SZKIELET_WERYFIKACJI.gdzieJazda} (Drive), dowody (Evidence), sprzątanie (Cleanup) i mapa funkcji. Używaj przy scenariuszach [E2E], sprawdzaniu funkcji w działającej aplikacji, odtwarzaniu zgłoszenia i smoke'u operatora."`,
     '---', '',
     `# Weryfikacja — ${nazwa}`, '',
     'Przejście na żywo: niewykonane', '',
     '## Launch', '',
     `\`node .claude/scripts/e2e/e2e.mjs start\` uruchamia w tle \`${konf.start}\` i czeka, aż \`${konf.zdrowie}\` odpowie kodem < 500`,
-    `(limit ${konf.limitSek} s). Adres aplikacji: ${konf.url}. Log serwera: \`${konf.log}\`. Port zajęty przez serwer spoza pipeline’u`,
-    '(np. zwykły dev server) zatrzymuje Launch z PID-em i komendą procesu w polu `naprawa` — dev server zostaje na swoim porcie, E2E na osobnym.',
-    env ? '' : `Repo nie ma \`${PLIK_ENV}\`: parametry powyżej są domyślne (Vite). Setup: \`.claude/templates/e2e-env/README.md\`.`, '',
+    `(limit ${konf.limitSek} s). Adres aplikacji: ${konf.url}. Log serwera: \`${konf.log}\`. ${SZKIELET_WERYFIKACJI.obcySerwer}`,
+    env ? '' : `Repo nie ma \`${PLIK_ENV}\`: parametry powyżej są ${SZKIELET_WERYFIKACJI.domyslneParametry}. Setup: \`.claude/templates/e2e-env/README.md\`.`, '',
     '## Doctor', '',
-    `\`node .claude/scripts/e2e/e2e.mjs sprawdz\` — \`${PLIK_ENV}\` w \`.gitignore\`, klucze i guard bazy e2e, \`migrations.sum\`, \`agent-browser doctor\`, adresy.`,
+    `\`node .claude/scripts/e2e/e2e.mjs sprawdz\` — \`${PLIK_ENV}\` w \`.gitignore\`, klucze i guard bazy e2e, \`migrations.sum\`, ${SZKIELET_WERYFIKACJI.doctor}, adresy.`,
     'Status `gotowe` = instancję warto prowadzić; inny status ma gotową naprawę w polu `naprawa`.',
     '`node .claude/scripts/e2e/e2e.mjs stan` — czy serwer uruchomiony przez Launch żyje i ogon jego logu (aplikacja przestała odpowiadać).', '',
     '## Drive', '',
-    'Przeglądarka: skill `agent-browser` — `open <url>` → `snapshot -i` → akcja na refie → `snapshot -i` po każdej zmianie strony.', '',
+    SZKIELET_WERYFIKACJI.drive, '',
     `Trasy z kodu (bez API; względne — segmenty zagnieżdżonego routera): ${trasy.length ? trasy.map((t) => `\`${t}\``).join(', ') : `${ZNACZNIK} trasy aplikacji (router nie dał się odczytać z kodu) -->`}`,
     obcieto ? `${ZNACZNIK} ${obcieto} tras poza listą — dopisz ekrany używane w scenariuszach [E2E] -->` : '', '',
     env?.E2E_TEST_EMAIL
       ? `Logowanie: konto \`E2E_TEST_EMAIL\` / \`E2E_TEST_PASSWORD\` z \`${PLIK_ENV}\` (wartości nie trafiają do logów)${logowanie.length ? ` na ${logowanie.map((t) => `\`${t}\``).join(', ')}` : ''}.`
       : `Logowanie: ${ZNACZNIK} konto testowe i trasa logowania; bez logowania wpisz „nie dotyczy” -->`,
-    `${ZNACZNIK} pola formularza logowania i nawigacja do głównych ekranów (etykiety, role, data-testid) -->`, '',
-    testId
-      ? `Selektory: kod ma ${testId} atrybutów \`data-testid\` — przy niejednoznacznym snapshotcie szukaj po nich (\`agent-browser find testid <id> click\`).`
-      : 'Selektory: kod nie ma atrybutów `data-testid` — elementy wskazuj rolą i etykietą ze snapshotu.', '',
+    `${ZNACZNIK} pola formularza logowania i nawigacja do głównych ekranów (etykiety, role, ${SZKIELET_WERYFIKACJI.atrybutSelektora}) -->`, '',
+    SZKIELET_WERYFIKACJI.selektory(testId), '',
     '## Evidence', '',
-    'Dowód scenariusza = akcja + stan po akcji + skutek uboczny. Stan: asercja w snapshotcie albo `agent-browser get text` i zrzut',
-    '`agent-browser screenshot "$(git rev-parse --show-toplevel)/<folder zadania>/<flow>.png"` (ścieżka bezwzględna: demon agent-browser',
-    'rozwiązuje względną od swojego katalogu startowego). Skutek uboczny (zapis, wysyłka): odpowiedź HTTP (`curl -sS`) albo wiersz bazy e2e.',
+    SZKIELET_WERYFIKACJI.evidence,
     'Zrzuty leżą w folderze zadania, więc przeżywają Cleanup.', '',
     '## Cleanup', '',
     '`node .claude/scripts/e2e/e2e.mjs stop --zadanie <folder zadania>` zatrzymuje wyłącznie serwer uruchomiony przez Launch (plik PID);',
     'serwer spoza pipeline’u zostaje, a nieśledzone zrzuty z korzenia repo przenosi do folderu zadania.',
-    '`agent-browser close` zamyka przeglądarkę.', '',
+    SZKIELET_WERYFIKACJI.cleanup, '',
     '## Mapa funkcji', '',
     `[mapa-funkcji.md](mapa-funkcji.md) — ${wpisowMapy} wpis(ów): droga użytkownika, dowód działania i pliki kodu funkcji. Archiwizacja zadania`,
     'dopisuje do niej funkcje ze scenariuszy [E2E] planu (`node .claude/scripts/e2e/e2e.mjs mapa --zadanie <docs/active/zadanie>`);',

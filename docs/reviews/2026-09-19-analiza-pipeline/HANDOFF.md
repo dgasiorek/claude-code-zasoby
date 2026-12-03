@@ -3469,6 +3469,115 @@ co najwyżej liczba w telemetrii, zero STOP-ów; (2) warstwa REFERENCYJNA bez li
     bazy nie zmieniasz bezpośrednio”); testy na dry-run albo celu `e2e`, uruchomienie = pozycje operatora po merge'u; (b) faza
     „przejście całego MVP” to dużo scenariuszy `[E2E]` w jednej fazie — koszt testera, limit faz/IU, seedy wielu flow, zrzuty
     (6a faza 3); (c) kod prawie bez UI — routing reviewerów i rozmiar PR inne niż w 6a.
+111. **ETAP 6B VIBERSI: BACKLOG, PORCJE TESTERA, RUN, PR #15 (2026-10-29/30, jedna sesja szablonu).** (1) **Backlog pkt 109**
+    (gałęzie, zmergowane do main `de79a68` i wypchnięte za zgodą operatora razem z (2)): propozycje do reviewerów — liczba „7
+    niewdrożonych” z pkt 109 była błędna: 7 propozycji etapu 5 jest w plikach ról od P27 S2 (26.10, `4313685`, `53cfd4f`,
+    `8c7babb`); plik vibersi nie ma znacznika „wdrożone”. Niewdrożona tylko propozycja 6a (cztery stany zapytania, „dane + błąd
+    odświeżenia”) — rekomendacja: dopisać do pozycji correctness o gałęziach widoku, bez bramki kodu; czeka na decyzję.
+    `popr/e5-14-opis-iu`: E5-14 na 69 IU etapów 3–6a z `opis_zn` — opis ↔ tury +0,77, ctx +0,83, koszt +0,83, tyle co
+    scenariusze (opis ↔ scenariusze +0,84, cząstkowa opis|scen +0,37–0,41); bez uwagi bramki i z opisem ≥ 6022 zn (Q3) n=5,
+    tury p50 62 vs 40 — próg bez zmian, wrócić z danymi kolejnych etapów (`dane/e5-14-tury-iu-etapy-3-6a.txt`).
+    `popr/tester-ponowienie-probnego`: po padzie próbnego zrzutu tester przed makietami ponawia próbny zrzut raz.
+    `popr/ucieczki-zakresy`: `miejsceWatku` czyta `plik:12-20`, prefiks `(recenzja ogolna)` i dopiski; wątki z linią do blame
+    w telemetrii 201 → 214 z 216. (2) **Przegląd planu 6b** (`2026-10-29-001-feat-etap-6b-start-plan.md`, 5 faz, 9 IU, 60 `[E2E]`):
+    `sprawdz` i `gotowosc` ok; uwagi IU-3 (14 plików), IU-4 (13), IU-9 (55 scenariuszy) — IU-3/4 zostawione. Główne ryzyko:
+    review woła jednego testera na wszystkie `[E2E]` fazy, a faza 5 miała 55 (dotąd ≤ 6 na fazę, ≤ 57 tur, ~100k) → operator
+    wybrał wariant w szablonie: **porcje testera** (`popr/tester-porcje`, `2a2bb88`): powyżej `MAKS_SCENARIUSZY_TESTERA` = 10
+    kolejni testerzy po kolei (wspólna baza e2e, seedy, limiter), równe porcje (55 → 9/9/9/9/9/10), retry każdej porcji, SKIP
+    `srodowisko` kończy porcje, globalny retry tylko bez porcji; plik roli: porcja odgrywa swój zakres, makiety i runner w porcji 1.
+    Skrypty z celem `prod` w planie bez uwag (atrapa `curl`, `POTWIERDZ_PROD`, sekret ze stdin, uruchomienie w checkliście).
+    Ref `vibersi-prod` operator założył przed startem (bez STOP-u przed fazą 4). (3) **Run** `wf_416c6f3e-20c` (18:20–21:06
+    lokalnie, 9966 s): 5/5 faz, 0 STOP, 0 P1, 16,4 M, **1,82 M/IU** (6a 2,27; IU-9 nietypowa — builder zmieniał tylko skill).
+    Fix w fazach 1, 4, 5. **Porcje w fazie 5:** 6 testerów, 37–93 tury, ctx 76–127k, 0 retry, 65 min, 4,84 M; 51 PASS / 3 FAIL /
+    1 SKIP — wszystkie z rozjazdu opisu scenariusza lub mapy funkcji z seedem (wiersz „Komentarz pod Rondo” nieistniejący, port
+    5174 zamiast 5175, krok checkboxa regulaminu, 14 projektów cudzych seedów w „pustej” kategorii); fix przeniósł projekty
+    7 seedów innych etapów do `hobby-i-podroze`. **Zrzuty:** fazy 3 i 5 bez zrzutów (rAF 0 klatek/s, 7 makiet do smoke'u),
+    ponowienie próbnego nie pomogło. Przyczyna z `pmset -g log`: ekran wyłączony 18:30–21:37, bez `caffeinate -d` (0 asercji
+    PreventUserIdleDisplaySleep). **Korekta pkt 108:** faza 6 etapu 6a (23:05) NIE była przy wyłączonym ekranie — ekran
+    świecił 21:20–23:42; obie awarie zrzutów wypadły przy zgaszonym ekranie. → `popr/e2e-ekran` (`81a0df4`, NIEZMERGOWANA):
+    start serwera E2E uruchamia blokadę pilnującą PID-u serwera — macOS `caffeinate -d -i -w`, Windows PowerShell
+    z `SetThreadExecutionState(0x80000003)` + `Wait-Process` (nieuruchomione na prawdziwym Windowsie; reszta E2E i tak wymaga
+    `lsof`/`ps`), Linux bez blokady; plik roli testera: przy zawieszonym zrzucie finding OPERATOR z `pmset`. Testy 1333.
+    (4) **PR #15** (squash `e0b4ae2`, 30.10, 2 tury): bot 2 wątki, 1 P1/P2 = **0,8 na 100 plików** (etapy 1–6a: 1,0 / 0 / 0,8 /
+    0,9 / 1,2 / 0); ucieczki: review-P3 1 (P1/P2: `wlacz.sh:51` — sekret Turnstile prod sprawdzany tylko prefiksem, Major; review
+    fazy 4 miało go jako P3 spec-compliance z odwrotną tezą „prefiks wykracza poza IU-7”), nieustalone 1. Compound: propozycja
+    security-sentinel ← walidacja-granicy-api (sekret dostawcy sprawdzany u dostawcy przed zapisem). Przed PR naprawione:
+    `env -u` proxy/CA + `--noproxy '*'` w `cel-supabase.sh`. **Zmergowane z otwartym P3:** `konfiguruj.sh:56` — pusta odpowiedź
+    GET kontrolnego daje PASS (sprawdzone: jq na pustym pliku → kod 0, rozjazd pusty); operator nie może ufać temu PASS do
+    poprawki. Telemetria (raport ze skanem, 29–30.10, z main): §5 dev-autopilot OK 1, dev-pr OK 18, STOP brak; §6 dev-plan
+    2,7 M / 4 wiad., dev-prep 2,3 M / 13, makieta 145k / 1, sync 69k. `VITE_GTM_ID` nadal w `.env.local` vibersi (build prod
+    ma go w argumentach checklisty). **Wnioski dla szablonu (decyzje operatora):** (a) merge `popr/e2e-ekran`; (b) propozycja
+    6a (correctness) i 6b (security) do plików ról; (c) waga: fałszywy sukces skryptu sprawdzającego cel `prod` to P2, nie P3
+    (konfiguruj.sh przeszedł jako P3 test-coverage); (d) kandydat do bramki planu: nazwy w cudzysłowie ze scenariusza z seedem
+    muszą występować w tym seedzie (3 z 4 porażek fazy 5); (e) porcje po 10 wystarczają (porcje 5–6 ~90 tur) — próg bez zmian.
+112. **DECYZJE PO 6B: PROPOZYCJE 6A/6B, WAGA FAŁSZYWEGO SUKCESU PROD, POMIAR BRAMKI SEEDA (2026-10-30, sesja szablonu).**
+    Trzy gałęzie od main `3c1c8d7`, NIEZMERGOWANE (czekają na zgodę operatora). (1) `popr/propozycje-6a-6b` (`64ca698`):
+    correctness :30 (gałęzie widoku) — wyzwalacz także `data === undefined`, cztery stany zapytania, „dane i błąd
+    odświeżenia” bez komunikatu i ponowienia = P2; security :30 (klucz testowy dostawcy) — skrypt z sekretem dostawcy:
+    kontrola u dostawcy przed zapisem (`siteverify`), sam prefiks albo sukces z odczytu własnych flag = P2. Liczby poleceń
+    bez zmian (19 / 33); test treści w `reviewer-prompt.test.mjs` pada na starych plikach ról. (2) `popr/waga-falszywy-
+    sukces-prod` (`a7e0a59`): pozycje wagi correctness i test-coverage — fałszywy sukces skryptu celu `prod` = P2, nie P3.
+    **Korekta tezy:** `jq -e` na pustym wejściu kończy się kodem 4 (nie 0); kod 0 i pusty rozjazd daje `jq -r` bez kontroli
+    kształtu — tak było w `konfiguruj.sh:56`; przykład w plikach ról opisuje `jq -r`. Vibersi naprawiło to w PR #16
+    (`e6c8c82`); compound PR #16 dał propozycję correctness ← spojnosc-dwoch-systemow (strażnik `jq` na pustym ciele, `null`,
+    sklejonych obiektach) z wagą **P3** — sprzeczna z decyzją (2), niewdrożona, do decyzji. Gałęzie (1) i (2) mają konflikt
+    w ogonie `reviewer-prompt.test.mjs` (oba dopisują test) — przy merge'u zostawić oba. Testy: reviewer-prompt + warstwa-
+    stała + doctor 82/82 na każdej z gałęzi (1) i (2). (3) `popr/pomiar-seed-cudzyslow` (`39d00c5`, tylko dane i skrypt,
+    bez kodu bramki): `skrypty/seed_cudzyslow.py`, `seed_cudzyslow_waski.py`, `dane/seed-cudzyslow-etapy-3-6b.txt`. Plany
+    = wersja zadań z commitu inicjalizacji planu (reflog vibersi: `30a75c5`, `d3d9005`, `0c94f2a`, `597fc36`, `f998a00`).
+    110 `[E2E]`, 54 z seedem, 170 cytatów „…”, 41 w seedzie, **129 alarmów, 2 prawdziwe** (jeden scenariusz,
+    `admin-zgloszenia-ukryj` „Komentarz pod Rondo” w planie 6a i 6b — nazwa z atrapy testu `src/test/atrapa-zgloszen-
+    admina.tsx`, nie z seeda); fałszywe: 98 tekst UI dosłownie w `src/`, 21 szablony UI z `{…}`/`…`, 8 inne (hasło wpisywane,
+    etykieta ze strzałką, nazwa kategorii z migracji). 53 alarmy dotyczą seeda tworzonego w etapie — bramka planu ich nie
+    sprawdzi (w 6a „Rondo” był takim przypadkiem). Wariant wąski (fraza w atrapach testów, brak w `src/` i seedzie): 10
+    alarmów, 2 prawdziwe. **Korekta pkt 111 (d):** reguła łapie 1 z 4 porażek fazy 5, nie 3 — `lista-pusta-kategoria`
+    to nadmiar wierszy innych seedów, `okno-powitania` brakujący krok, `profil-404` port. **Rekomendacja:** bramki nie
+    budować (precyzja 1,6 %, wąska 20 %; koszt porażki: 1 SKIP testera i jedna poprawka w fixie); ewentualnie jedno zdanie
+    w dev-plan/mapie funkcji „nazwy danych w scenariuszu z seedem bierz z seeda, nie z atrap testów” — za zgodą operatora.
+113. **MERGE DECYZJI PO 6B (2026-10-30, ta sama sesja co pkt 112).** Za zgodą operatora: merge `popr/propozycje-6a-6b`
+    (`cf9e1b7`), `popr/waga-falszywy-sukces-prod` (`da59c34`, konflikt w ogonie `reviewer-prompt.test.mjs` — oba testy
+    zostały) i `popr/pomiar-seed-cudzyslow` (`10d940a`, same dane — **bramki seeda nie budujemy, zdania w dev-plan też nie**).
+    Pełny bieg w katalogu repo: `npm test` 1329/1329, typecheck i lint czyste. Push main `de79a68..10d940a`. Otwarte:
+    propozycja PR #16 vibersi (correctness, strażnik `jq`, waga P3 — sprzeczna z wagą P2 z pkt 112 (2)) bez decyzji;
+    `/sync-template` w vibersi — w sesji vibersi. Odłożone bez zmian: `popr/e2e-ekran`, 19 propozycji bramek.
+114. **PROPOZYCJA PR #16 VIBERSI — STRAŻNIK `jq` (2026-10-30, ta sama sesja co pkt 112–113).** Decyzja operatora po
+    rekomendacji: wdrożyć, nie pomijać — pozycja wagi z pkt 112 (2) mówi, jak ważyć, a nie każe sprawdzać pustego ciała.
+    `popr/jq-pusty-odczyt` (`19db84b`, **NIEZMERGOWANA**, czeka na zgodę operatora): correctness :23 (parsery) — wyzwalacz
+    także `jq` na odpowiedzi HTTP w skrypcie; dla każdego strażnika `jq -e`/`jq -r` wynik dla pustego ciała, `null`
+    i sklejonych `{..}{..}`; brak kontroli kształtu `jq -se 'length == 1 and (.[0] | type == "object" and length > 0)'`
+    = P2 w skrypcie celu `prod`, P3 poza nim (waga z propozycji podniesiona zgodnie z pkt 112 (2)). Sprawdzone poleceniem:
+    ta kontrola daje kod 1 dla `''`, `null`, `{}`, sklejonych obiektów i 0 dla jednego niepustego obiektu. Liczba poleceń
+    bez zmian (19); test treści pada na starym pliku roli; `npm test` 1330/1330 (pierwszy bieg: 1 czerwony
+    `sync-template.test.mjs` „skill usunięty w szablonie znika z projektu” — 3/3 zielony w powtórce, drugi pełny bieg
+    zielony; niestabilny jak `srodowisko.test.mjs` z §7), lint czysty. Operator zrobi `/sync-template` w vibersi sam po
+    swojej fazie — po merge'u tej gałęzi wejdzie razem z pkt 113. **Kolejka po tej sesji (rekomendacja):** (a) merge
+    `popr/jq-pusty-odczyt` + push; (b) smoke produkcji vibersi po merge'u 6b (sesja vibersi); (c) `popr/e2e-ekran` — test
+    zrzutu przy wygaszonym ekranie (~5 min, tylko za zgodą operatora), potem merge przed etapem 7; (d) 19 propozycji bramek
+    z `docs/solutions` vibersi — najpierw przegląd i ranking po liczbie ucieczek, które bramka by złapała (pomiar seeda:
+    intuicyjna bramka miała precyzję 1,6 %), kod dopiero po decyzji. **Dopisek:** za zgodą operatora w tej samej sesji
+    (a) wykonane — merge `1e65ff9`, `npm test` 1330/1330, typecheck i lint czyste, push. Instrukcja §8 „MERGE STRAŻNIKA
+    `jq`” — jej punkt (1) już zrobiony; nowa sesja zaczyna od punktu (2).
+115. **PROPOZYCJA PR #20 VIBERSI — PRZERWANY ODCZYT CIAŁA 429; RANKING BRAMEK (2026-11-01, sesja szablonu).** Decyzja
+    operatora: wdrożyć. `popr/fetch-odczyt-ciala` (`d04a0f6`, **NIEZMERGOWANA**, czeka na zgodę operatora): correctness
+    :19 (limit czasu wywołań sieci) — gdy wynik wybiera status HTTP, a ciało czytane osobno pod tym samym
+    `AbortSignal.timeout`, dla każdego `await` odczytu ciała: który `catch` łapie `TimeoutError`/`AbortError`/`TypeError`
+    i jaki wynik zwraca funkcja; wynik inny niż rozstrzygnięty statusem (429 → `'limit'` zamienione na `'blad'`) albo brak
+    testu z `Response`, którego strumień rzuca `DOMException` = P2. Bez nowej pozycji (19 poleceń); test treści pada na
+    starym pliku roli; `npm test` 1331/1331, typecheck i lint czyste. **Ranking bramek (skrypt nad frontmatter
+    `docs/solutions` vibersi, 39 dokumentów: 19 `regula`, 13 `kod`, 7 `lint` — propozycji bramek jest dziś 20, nie 19:
+    doszedł lint `.user_metadata` z PR #19).** Wniosek: „suma ucieczek klasy” w propozycjach compoundu to liczba dokumentów
+    klasy, a nie ucieczek, które złapie jedna bramka. `sciezka-bledu` (6 dokumentów: PR #3, #5, #6, #10, #14, #20) to
+    6 różnych mechanizmów; jej dwie propozycje `kod` (unia stanu wejścia efektu — PR #10; wspólny komponent stanu listy —
+    PR #14) łapią po 1, a „wspólny helper odczytu ciała” z PR #20 łapie tylko PR #20 (dokument sam ma `szczebel: regula`).
+    Każda z 20 bramek ma 0–2 ucieczki; jedyna z 2 to `bodyLimit` liczony ze stałych walidatora (`wartosc-graniczna`,
+    PR #9 tury 1 i 2). Kolejność, gdyby budować: (1) `bodyLimit` ze stałych (2 ucieczki, mechaniczna); (2) lint
+    `.user_metadata` poza modułem z parserem (1, `no-restricted-syntax`, prawie bez fałszywych alarmów); (3) wspólny
+    komponent stanu listy (1, ale klasa z 6 dokumentami i trzy strony admina z tym wzorcem); reszta po 0–1.
+    **Rekomendacja:** żadnej bramki w szablonie teraz — bramka łapiąca 1 ucieczkę nie zwraca kosztu (pomiar seeda: precyzja 1,6 %); wrócić do (1)–(3), gdy któraś klasa da drugą
+    ucieczkę tym samym mechanizmem. Otwarte: merge `popr/fetch-odczyt-ciala` + push; `popr/e2e-ekran` — decyzja operatora;
+    `/sync-template` w vibersi robi operator. **Dopisek:** za zgodą operatora w tej samej sesji merge `69e7b79`, `npm test`
+    1331/1331, typecheck i lint czyste, push. Instrukcja §8 „MERGE ODCZYTU CIAŁA” — jej punkt (1) już zrobiony; nowa sesja
+    zaczyna od punktu (2).
 
 ## 7. Uwagi techniczne, żeby nie powtarzać błędów tej sesji
 
@@ -3902,10 +4011,135 @@ co najwyżej liczba w telemetrii, zero STOP-ów; (2) warstwa REFERENCYJNA bez li
   przy skanie (blame) zamrażaj przy odczycie, bo podbicie `WERSJA_REKORDU` liczy go na nowo po squash-merge'u i gc. Raport
   telemetrii bez `--bez-skanu` dopisuje rekordy do `~/.claude/telemetry/pipeline.jsonl` — z gałęzi przed merge'em tylko
   `--bez-skanu`, a sprawdzenie nowego kodu: wywołanie `rekordyRunu`/`epizodySesji` w skrypcie bez zapisu.
+- 6a pkt 111 (2026-10-30): przyczynę zależną od stanu maszyny (ekran, uśpienie, sieć) sprawdzaj w logu systemu (`pmset -g log
+  | grep "Display is turned"`) dla OBU przypadków — działającego i niedziałającego — zanim ją wykluczysz; pkt 108 odrzucił
+  „wyłączony ekran” na podstawie fazy, w której ekran w rzeczywistości świecił. Próbne scalenie gałęzi w worktree pod
+  `$CLAUDE_JOB_DIR/tmp` daje 6 czerwonych testów `templates/bramki/__tests__/konfiguracje.test.mjs` także na czystym main
+  (ścieżka poza repo) — pełny bieg po scaleniu rób w katalogu repo. `srodowisko.test.mjs` bywa czerwony raz w pełnym biegu
+  i zielony w powtórce (3/3) — powtórz plik, zanim uznasz regresję.
+- 6a pkt 112 (2026-10-30): tezę o zachowaniu narzędzia z wpisu HANDOFF (np. „`jq -e` na pustym → 0”) sprawdź jednym
+  poleceniem, zanim wpiszesz ją do pliku roli — `jq -e` daje 4, kod 0 daje `jq -r`. Wzorzec regex `[^.]*` w teście treści
+  pęka na skrócie „np.” w pozycji — przykład stawiaj po wadze, nie między wyzwalaczem a wagą. Liczbę „N z M porażek łapie
+  reguła” licz na liniach scenariuszy przed fixem (reflog, commit inicjalizacji planu), nie z pamięci przebiegu.
+- 6a pkt 113–114 (2026-10-30): `sed '/^=======$/d'` przy rozwiązywaniu konfliktu dwóch dopisanych testów zgubił wspólne
+  `})` zamykające pierwszy test (było poza znacznikami) — po zdjęciu znaczników obejrzyj granicę obu bloków przed biegiem.
+  `sync-template.test.mjs` bywa czerwony raz w pełnym biegu — powtórz plik, zanim uznasz regresję.
+- 6a pkt 115 (2026-11-01): „suma ucieczek klasy N — kandydat do bramki” w propozycji compoundu to liczba dokumentów klasy,
+  nie liczba ucieczek, które złapie jedna bramka — klasa `sciezka-bledu` ma 6 różnych mechanizmów, a każda z jej bramek
+  łapie 1. Ranking licz per bramka (frontmatter `szczebel`, `zrodlo`), nie per klasa. `$CLAUDE_JOB_DIR` bywa pusty —
+  pliki robocze w katalogu scratchpad sesji (inaczej zapis do `/` na read-only).
 
 ## 8. Instrukcja startowa następnej sesji (operator wkleja ją jako pierwszą wiadomość)
 
-**AKTUALNA — SESJA VIBERSI (2026-10-29, 6a pkt 110): ETAP 6B — PREP I PLAN.** Warunek: commit syncu `755a40b` na `main`
+**AKTUALNA — SESJA SZABLONU (2026-11-01, 6a pkt 115): MERGE ODCZYTU CIAŁA I KOLEJKA.** Nowa sesja w katalogu
+workspace-template. Operator wkleja:
+
+```
+Kontynuujemy pracę nad szablonem (workspace-template, lokalny main z HANDOFF pkt 115). Przeczytaj pkt 115 i §7
+ostatni wpis. Potwierdź w 3–5 zdaniach.
+
+(1) popr/fetch-odczyt-ciala — [merge do main, pełny bieg testów w katalogu repo, push / jeszcze nie]. /sync-template
+w vibersi robię sam po swojej fazie.
+(2) Ranking bramek z pkt 115 — [nie budujemy żadnej (rekomendacja) / buduj (1) bodyLimit ze stałych walidatora —
+najpierw plan bez kodu].
+(3) [e2e-ekran — test przy wygaszonym ekranie, zgoda: tak/nie] — moja decyzja.
+
+Zasady: jedna sesja; w vibersi tylko odczyt; nie wypisuj wartości z plików .env*; liczby skryptem; pliki .md tylko
+narzędziem Write/Edit; zmiany na gałęziach popr/<nazwa>, merge za moją zgodą.
+Styl: krótko; problem → przyczyna → co robimy → co mi to da; wniosek na początku.
+Na koniec: wpis HANDOFF 6a (kolejny numer) + §8.
+```
+
+**Historia: SESJA SZABLONU (2026-10-30, 6a pkt 114): MERGE STRAŻNIKA `jq` I KOLEJKA — wykonana (pkt 115).** Nowa sesja w katalogu
+workspace-template. Operator wkleja:
+
+```
+Kontynuujemy pracę nad szablonem (workspace-template, lokalny main z HANDOFF pkt 114). Przeczytaj pkt 112–114 i §7
+ostatni wpis. Potwierdź w 3–5 zdaniach.
+
+(1) popr/jq-pusty-odczyt już w main (1e65ff9, pkt 114 dopisek) — nic do zrobienia. /sync-template w vibersi robię sam
+po swojej fazie.
+(2) Kolejka z pkt 114: [e2e-ekran — test przy wygaszonym ekranie, zgoda: tak/nie] / [przegląd i ranking
+19 propozycji bramek z vibersi docs/solutions — bez kodu] — moja decyzja.
+
+Zasady: jedna sesja; w vibersi tylko odczyt; nie wypisuj wartości z plików .env*; liczby skryptem; pliki .md tylko
+narzędziem Write/Edit; zmiany na gałęziach popr/<nazwa>, merge za moją zgodą.
+Styl: krótko; problem → przyczyna → co robimy → co mi to da; wniosek na początku.
+Na koniec: wpis HANDOFF 6a (kolejny numer) + §8.
+```
+
+**Historia: SESJA VIBERSI (2026-10-30, 6a pkt 113): SYNC MASZYNERII — operator robi `/sync-template` sam po swojej fazie;
+po merge'u `popr/jq-pusty-odczyt` sync obejmie też pkt 114.** Main szablonu `10d940a` wypchnięty. W sesji vibersi operator
+uruchamia `/sync-template` (pliki ról correctness, security, test-coverage + test treści) i commituje sync.
+
+**Historia: SESJA SZABLONU (2026-10-30, 6a pkt 112): MERGE DECYZJI PO 6B I SYNC — wykonana w tej samej sesji (pkt 113).**
+Nowa sesja w katalogu workspace-template. Operator wkleja:
+
+```
+Kontynuujemy pracę nad szablonem (workspace-template, lokalny main z HANDOFF pkt 112). Przeczytaj pkt 112 i §7 ostatni
+wpis. Potwierdź w 3–5 zdaniach.
+
+Decyzje: (1) merge popr/propozycje-6a-6b i popr/waga-falszywy-sukces-prod do main (konflikt w ogonie
+reviewer-prompt.test.mjs — zostaw oba testy), pełny bieg testów w katalogu repo, push. (2) popr/pomiar-seed-cudzyslow —
+merge samych danych; bramki seeda nie budujemy [albo: dopisz zdanie do dev-plan/mapy funkcji — moja decyzja]. (3) Propozycja
+z PR #16 vibersi (correctness ← spojnosc-dwoch-systemow, strażnik jq, waga P3) — [wdrożyć z wagą P2 do pozycji wagi /
+pominąć, bo pokrywa ją (2)]. Potem /sync-template w vibersi zrobię ja w sesji vibersi.
+Odłożone bez zmian: popr/e2e-ekran, 19 propozycji bramek z docs/solutions. Odrzucone: jscpd, ast-grep.
+
+Zasady: jedna sesja; w vibersi tylko odczyt; nie wypisuj wartości z plików .env*; liczby skryptem; pliki .md tylko
+narzędziem Write/Edit; zmiany na gałęziach popr/<nazwa>, merge za moją zgodą.
+Styl: krótko; problem → przyczyna → co robimy → co mi to da; wniosek na początku.
+Na koniec: wpis HANDOFF 6a (kolejny numer) + §8.
+```
+
+**Historia: SESJA SZABLONU (2026-10-30, 6a pkt 111): PO ETAPIE 6B — DECYZJE I POPRAWKI — wykonana (pkt 112).** Nowa sesja
+w katalogu workspace-template. Operator wkleja:
+
+```
+Kontynuujemy pracę nad szablonem (workspace-template, lokalny main z HANDOFF pkt 111). Etap 6b vibersi zamknięty
+(PR #15, HANDOFF 6a pkt 111). Przeczytaj pkt 111 i §7 ostatni wpis. Potwierdź w 3–5 zdaniach.
+
+Decyzje z pkt 111 (zatwierdzone, robimy po kolei, każda na osobnej gałęzi popr/<nazwa>, merge za moją zgodą):
+(1) Propozycje do reviewerów z vibersi docs/reviews/propozycje-do-reviewerow.md: 6a correctness (cztery stany zapytania,
+„dane + błąd odświeżenia”) i 6b security (sekret dostawcy sprawdzany u dostawcy przed zapisem, nie samym prefiksem) —
+dopisz do ISTNIEJĄCYCH pozycji plików ról (correctness: pozycja o gałęziach widoku; security: pozycja o kluczu testowym
+dostawcy), bez nowych pozycji, z testem treści jak przy P27 S2.
+(2) Waga: fałszywy sukces skryptu sprawdzającego cel prod (PASS bez sprawdzenia, np. jq -e na pustej odpowiedzi) = P2,
+nie P3 — w test-coverage i correctness; przykład z vibersi konfiguruj.sh (PR #15 zmergowany z tym P3 otwartym).
+(3) Kandydat do bramki plan.mjs: nazwy w cudzysłowie ze scenariusza [E2E] z seedem muszą występować w tym seedzie (3 z 4
+porażek fazy 5 etapu 6b). NAJPIERW pomiar skryptem na planach vibersi etapów 3–6b: ile trafień prawdziwych, ile fałszywych
+alarmów (teksty UI w cudzysłowie, których seed nie zawiera z natury). Wynik i rekomendacja przed jakimkolwiek kodem bramki.
+Odłożone (nie ruszaj bez mojej wiadomości): popr/e2e-ekran (czeka na test flag Chrome przy wygaszonym ekranie, wygaszenie
+ekranu tylko za moją zgodą), 19 propozycji bramek z vibersi docs/solutions (szczebel lint/kod). Odrzucone: jscpd, ast-grep.
+
+Zasady: jedna sesja; w vibersi tylko odczyt; nie wypisuj wartości z plików .env*; liczby skryptem; pliki .md tylko
+narzędziem Write/Edit; zmiany na gałęziach popr/<nazwa>, merge za moją zgodą.
+Styl: krótko; problem → przyczyna → co robimy → co mi to da; wniosek na początku.
+Na koniec: wpis HANDOFF 6a (kolejny numer) + §8.
+```
+
+**AKTUALNA — SESJA VIBERSI (2026-10-30, 6a pkt 111): PO MERGE'U 6B — PRODUKCJA.** Nowa sesja w katalogu vibersi, `main`
+po PR #15. Operator wkleja:
+
+```
+Kontynuujemy w vibersi po merge'u etapu 6b (PR #15). Przeczytaj docs/operator/2026-10-29-etap-6b-start-smoke.md (pozycje
+po merge'u) i docs/completed/etap-6b-start/known-issues.md. Potwierdź w 3–5 zdaniach.
+
+Najpierw mała poprawka na gałęzi fix/konfiguruj-pusty-odczyt (PR przez /dev-pr): scripts/supabase-auth/konfiguruj.sh —
+pusta albo nie-obiektowa odpowiedź GET kontrolnego daje dziś PASS (jq na pustym wejściu kończy się kodem 0); filtr z
+`type == "object"` i test w konfiguruj.test.mjs z odpowiedzią "" i "{}" → kod 1. Dopiero po merge'u prowadź mnie przez
+pozycje smoke'u po merge'u w kolejności z planu (migracja dev ze stagingiem, wgraj.sh dev/e2e, db push prod, SMTP Resend,
+konfiguruj.sh prod, wlacz.sh prod, wgraj.sh prod, OAuth, Coolify pelny, smoke produkcji). Przy okazji: VITE_GTM_ID usuń
+z .env.local, gdy staging i prod mają go w argumentach builda (sprawdź bez wypisywania wartości).
+
+Zasady: jedna sesja; nie wypisuj wartości z plików .env*; zmiany w produkcji wykonuję ja — Ty dajesz polecenia i
+sprawdzasz wyniki. Styl: krótko; wniosek na początku.
+Na koniec: krótkie podsumowanie do przekazania sesji szablonu — co poprawione (PR), które kroki smoke'u po merge'u
+zrobione, co zostało otwarte i czy coś w maszynerii (skrypty .claude/, /dev-pr, smoke) działało inaczej niż powinno.
+```
+(Sesja vibersi nie pisze do repo szablonu — podsumowanie operator wkleja sesji szablonu, która robi wpis HANDOFF.)
+
+**Historia: SESJA VIBERSI (2026-10-29, 6a pkt 110): ETAP 6B — PREP I PLAN — wykonana (pkt 111).** Warunek: commit syncu `755a40b` na `main`
 vibersi wypchnięty. Nowa sesja w katalogu vibersi. Operator wkleja:
 
 ```
@@ -3927,7 +4161,7 @@ Styl: krótko; problem → przyczyna → co robimy → co mi to da; wniosek na p
 Na koniec: wpis HANDOFF 6a (kolejny numer) w workspace-template + §8.
 ```
 
-**AKTUALNA — SESJA SZABLONU (2026-10-29, 6a pkt 110): CZUWANIE NA ETAP 6B VIBERSI + BACKLOG.** Nowa sesja w katalogu
+**Historia: SESJA SZABLONU (2026-10-29, 6a pkt 110): CZUWANIE NA ETAP 6B VIBERSI + BACKLOG — wykonana (pkt 111).** Nowa sesja w katalogu
 workspace-template, równolegle z sesją vibersi. Operator wkleja:
 
 ```

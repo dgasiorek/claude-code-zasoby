@@ -4,8 +4,9 @@
 //
 // Statusy: pominieto     — zadanie nie ma scenariuszy [E2E] ani makiet figma_screens (niczego nie testujemy w przegladarce);
 //          brak-srodowiska — zadanie ma scenariusze, a repo nie ma .env.e2e -> STOP przed faza 1;
-//          niepowodzenie — .env.e2e jest, ale sprawdzenie albo start padly albo na porcie E2E dziala obcy serwer (P19:
-//                          PID i komenda w naprawie) -> STOP przed faza 1;
+//          niepowodzenie — .env.e2e jest, ale sprawdzenie, login kontem e2e (D16) albo start padly albo na porcie E2E dziala
+//                          obcy serwer (P19: PID i komenda w naprawie; przy polityce `zastap` adaptera, D11, obcy proces
+//                          z PID-em zostaje zatrzymany) -> STOP przed faza 1;
 //          gotowe        — nasz serwer odpowiada albo sprawdzenie bez startu przeszlo;
 //          odroczone     — projekt od zera (P17): repo nie ma jeszcze aplikacji (brak package.json albo package.json bez
 //                          zaleznosci), a komenda startu nie ma czego uruchomic; .env.e2e sprawne, serwer wystartuje restart
@@ -20,9 +21,11 @@ import { join } from 'node:path'
 
 import { czyFigmaScreens, sekcjaDesignerska } from '../dossier/dokumenty.mjs'
 import { plikZadania } from '../dossier/zadanie.mjs'
+import { naprawaZrzutu, opisProbyZrzutu, poStarcie, POLITYKA_OBCEGO, przedStartem, SYGNATURY_BLOKERA } from './adapter.mjs'
+import { loginCanary } from './konto.mjs'
 import { doOdegrania, liczE2e } from './scenariusze.mjs'
 import { naprawaObcego, opisObcego, stanPortu, uruchomSerwer } from './serwer.mjs'
-import { bledySrodowiska, envE2e, konfiguracja, LIMIT_ZRZUTU_SEK, NARZEDZIA, PLIK_ENV } from './srodowisko.mjs'
+import { bledySrodowiska, envE2e, konfiguracja, NARZEDZIA, PLIK_ENV } from './srodowisko.mjs'
 
 /**
  * @typedef {'pominieto' | 'brak-srodowiska' | 'niepowodzenie' | 'gotowe' | 'odroczone'} StatusE2e
@@ -33,6 +36,8 @@ import { bledySrodowiska, envE2e, konfiguracja, LIMIT_ZRZUTU_SEK, NARZEDZIA, PLI
 // Komenda startu bez aplikacji: pnpm/npm bez binarki, skryptu albo package.json, powloka bez programu (kod 127).
 const BRAK_APLIKACJI = /Command "[^"]+" not found|command not found|ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND|ERR_PNPM_NO_SCRIPT|Missing script|ENOENT[^\n]*package\.json/i
 const KOD_BRAKU_PROGRAMU = 127
+// Kroki stacku wokol serwera z adaptera; testy rdzenia podstawiaja wlasne.
+const KROKI_STACKU = { przedStartem, poStarcie }
 
 /**
  * Repo bez aplikacji (projekt od zera, vibersi: package.json ze skryptami scrapera, bez zaleznosci): rozpoznanie po strukturze,
@@ -77,10 +82,12 @@ export function potrzebyZadania(projekt, sciezka) {
 /**
  * @param {string} projekt
  * @param {string | null} sciezka katalog zadania; null = bez zadania (skill weryfikacji)
- * @param {{ uruchom: boolean, narzedzia?: import('./srodowisko.mjs').Narzedzia }} opcje uruchom=false: sprawdzenie bez startu (sekcja Doctor)
+ * @param {{ uruchom: boolean, narzedzia?: import('./srodowisko.mjs').Narzedzia, politykaObcego?: 'stop' | 'zastap',
+ *   canary?: typeof loginCanary, kroki?: typeof KROKI_STACKU }} opcje uruchom=false: sprawdzenie bez startu (sekcja Doctor); politykaObcego,
+ *   canary i kroki: domyslnie z adaptera stacku (D11) i login kontem e2e (D16) — testy podstawiaja wlasne
  * @returns {Promise<WynikStartu>}
  */
-export async function startE2e(projekt, sciezka, { uruchom, narzedzia = NARZEDZIA }) {
+export async function startE2e(projekt, sciezka, { uruchom, narzedzia = NARZEDZIA, politykaObcego = POLITYKA_OBCEGO, canary = loginCanary, kroki = KROKI_STACKU }) {
   const { scenariusze, figmaScreens } = sciezka ? potrzebyZadania(projekt, sciezka) : { scenariusze: null, figmaScreens: false }
   const env = envE2e(projekt)
   const konf = env ? konfiguracja(projekt, env) : null
@@ -94,14 +101,14 @@ export async function startE2e(projekt, sciezka, { uruchom, narzedzia = NARZEDZI
     if (!env || !konf?.bazaE2e) return { ...wynik, bazaE2e: false, detal }
     // Baza e2e bez scenariuszy (P17): db-sync i advisors biegna takze w zadaniu bez przegladarki (zadanie backendowe z migracjami),
     // ale po guardzie tozsamosci, bo db-sync wgrywa migracje. Blad wylacza baze bez STOP-u — przegladarki zadanie nie potrzebuje.
-    const bledy = bledySrodowiska(projekt, env, { przegladarka: false, narzedzia })
+    const bledy = bledySrodowiska(projekt, env, { jazda: false, narzedzia })
     return { ...wynik, bazaE2e: !bledy.length, bledy, detal: bledy.length ? `${detal}; baza e2e wylaczona (db-sync i advisors nie pobiegna): ${bledy.join('; ')}` : `${detal}; baza e2e sprawna — db-sync i advisors po migracjach faz` }
   }
   if ((!env || !konf) && scenariusze === null) {
     return { ...wynik, status: 'brak-srodowiska', detal: `repo nie ma ${PLIK_ENV}`, naprawa: `Setup srodowiska wg .claude/templates/e2e-env/README.md (${PLIK_ENV} w korzeniu repo, w .gitignore). Sprawdzenie: ${komendaSprawdzenia(null)}` }
   }
   if (!env || !konf) {
-    if (!scenariusze) return { ...wynik, detal: `makiety figma_screens bez ${PLIK_ENV} — visual diff bez przegladarki (tester w trybie bez-przegladarki)` }
+    if (!scenariusze) return { ...wynik, detal: `makiety figma_screens bez ${PLIK_ENV} — visual diff bez przegladarki (tester w trybie bez-interakcji)` }
     return {
       ...wynik,
       status: 'brak-srodowiska',
@@ -109,39 +116,60 @@ export async function startE2e(projekt, sciezka, { uruchom, narzedzia = NARZEDZI
       naprawa: `Setup srodowiska wg .claude/templates/e2e-env/README.md (${PLIK_ENV} w korzeniu repo, w .gitignore). Swiadomy opt-out: zmien marker [E2E] na [Manual] w pliku zadan — scenariusz wykonasz recznie w smoke'u operatora. Sprawdzenie bez startu: ${komendaSprawdzenia(sciezka)}`,
     }
   }
-  const bledy = bledySrodowiska(projekt, env, { przegladarka: true, narzedzia })
+  const bledy = bledySrodowiska(projekt, env, { jazda: true, narzedzia })
   if (bledy.length) {
     return { ...wynik, status: 'niepowodzenie', bledy, detal: bledy.join('; '), naprawa: `Popraw: ${bledy.join('; ')}. Sprawdzenie: ${komendaSprawdzenia(sciezka)}` }
   }
   if (!uruchom) {
     const port = await stanPortu(konf)
+    if (port.obcy && politykaObcego === 'zastap' && port.obcy.pid) {
+      return { ...wynik, status: 'gotowe', serwer: 'brak', detal: `sprawdzenie ${PLIK_ENV} ok; start zastapi obcy serwer PID ${port.obcy.pid} (${port.obcy.komenda}) serwerem pipeline'u: ${konf.start}` }
+    }
     if (port.obcy) return { ...wynik, status: 'niepowodzenie', serwer: 'obcy', detal: opisObcego(konf, port.obcy), naprawa: `${naprawaObcego(konf, port.obcy)} Sprawdzenie: ${komendaSprawdzenia(sciezka)}` }
     return { ...wynik, status: 'gotowe', serwer: port.serwer, detal: `sprawdzenie ${PLIK_ENV} ok; serwer ${port.serwer === 'uruchomione' ? `pipeline'u dziala na ${konf.zdrowie}` : `nie dziala — autopilot uruchomi: ${konf.start}`}` }
   }
+  // Login canary kontem e2e (D16) przed serwerem: zle konto wychodzi tu z naprawa, a nie jako SKIP-y testera w kazdej fazie.
+  const konto = konf.bazaE2e ? await canary(env) : null
+  if (konto?.status === 'blad') {
+    const blad = `konto e2e: ${konto.detal}`
+    return { ...wynik, status: 'niepowodzenie', bledy: [blad], detal: blad, naprawa: `${konto.naprawa} Sprawdzenie startu: ${komendaSprawdzenia(sciezka).replace(' sprawdz', ' start')}` }
+  }
+  const dopisekKonta = konto?.status === 'utworzone' || konto?.status === 'pominieto' ? `; konto e2e: ${konto.detal}` : ''
+  const sprawdzenieStartu = komendaSprawdzenia(sciezka).replace(' sprawdz', ' start')
+  // Repo bez aplikacji nie ma jeszcze czego przygotowac: krok stacku przechodzi pierwszy restart z aplikacja.
+  const przed = projektBezAplikacji(projekt) ? { ok: true, detal: '', naprawa: '' } : kroki.przedStartem(projekt, env)
+  if (!przed.ok) return { ...wynik, status: 'niepowodzenie', bledy: [przed.detal], detal: przed.detal, naprawa: `${przed.naprawa} Sprawdzenie startu: ${sprawdzenieStartu}` }
   // Probny zrzut przed startem serwera (P19): zawieszony zrzut w trakcie runu kosztowal faze 971 s obejscia.
   const zrzut = (narzedzia.zrzut ?? NARZEDZIA.zrzut)?.()
   if (zrzut && !zrzut.ok) {
-    const blad = `probny zrzut agent-browser (about:blank, limit ${LIMIT_ZRZUTU_SEK} s): ${zrzut.detal}`
-    return { ...wynik, status: 'niepowodzenie', bledy: [blad], detal: blad, naprawa: `Zamknij sesje przegladarki (\`agent-browser close --all\`), sprawdz \`agent-browser doctor\` i zrzut recznie: \`agent-browser open about:blank && agent-browser screenshot /tmp/proba.png\`. Sprawdzenie startu: ${komendaSprawdzenia(sciezka).replace(' sprawdz', ' start')}` }
+    const blad = `${opisProbyZrzutu}: ${zrzut.detal}`
+    return { ...wynik, status: 'niepowodzenie', bledy: [blad], detal: blad, naprawa: `${naprawaZrzutu} Sprawdzenie startu: ${sprawdzenieStartu}` }
   }
-  const serwer = await uruchomSerwer(projekt, konf, env)
+  const serwer = await uruchomSerwer(projekt, konf, env, { politykaObcego })
   if (serwer.obcy) {
     return { ...wynik, status: 'niepowodzenie', serwer: 'obcy', detal: serwer.blad ?? '', naprawa: `${naprawaObcego(konf, serwer.obcy)} Sprawdzenie: ${komendaSprawdzenia(sciezka)}` }
   }
   if (serwer.blad && brakAplikacji(projekt, serwer)) {
     const przyczyna = (serwer.ogon ?? '').split('\n').find((l) => BRAK_APLIKACJI.test(l))?.trim() ?? `kod ${serwer.wyjscie}`
-    return { ...wynik, status: 'odroczone', log: konf.log, detal: `aplikacji jeszcze nie ma („${konf.start}”: ${przyczyna}) — serwer wystartuje przed testerem pierwszej fazy, ktora go potrzebuje` }
+    return { ...wynik, status: 'odroczone', log: konf.log, detal: `aplikacji jeszcze nie ma („${konf.start}”: ${przyczyna}) — serwer wystartuje przed testerem pierwszej fazy, ktora go potrzebuje${dopisekKonta}` }
   }
   if (serwer.blad) {
     return { ...wynik, status: 'niepowodzenie', log: konf.log, bledy: [serwer.blad], detal: serwer.blad, naprawa: `Uruchom recznie „${konf.start}” i sprawdz ${konf.zdrowie}; parametry E2E_START, E2E_URL, E2E_HEALTH, E2E_START_TIMEOUT w ${PLIK_ENV}. Sprawdzenie: ${komendaSprawdzenia(sciezka)}` }
   }
-  return { ...wynik, status: 'gotowe', serwer: 'uruchomione', log: konf.log, detal: `serwer uruchomiony („${konf.start}”), odpowiada na ${konf.zdrowie}` }
+  const po = await kroki.poStarcie(projekt, env, konf)
+  if (!po.ok) return { ...wynik, status: 'niepowodzenie', serwer: 'uruchomione', log: konf.log, bledy: [po.detal], detal: po.detal, naprawa: `${po.naprawa} Sprawdzenie startu: ${sprawdzenieStartu}` }
+  const zastapiony = serwer.zastapiony ? `; zastapiony obcy serwer PID ${serwer.zastapiony.pid} (${serwer.zastapiony.komenda})` : ''
+  const stack = [przed.detal, po.detal].filter(Boolean).map((d) => `; ${d}`).join('')
+  return { ...wynik, status: 'gotowe', serwer: 'uruchomione', log: konf.log, detal: `serwer uruchomiony („${konf.start}”), odpowiada na ${konf.zdrowie}${zastapiony}${dopisekKonta}${stack}` }
 }
 
 /**
  * @typedef {{ status: 'pominieto' | 'gotowe' | 'niepowodzenie', faza: number, scenariusze: number, figmaScreens: boolean,
  *   serwer: 'uruchomione' | 'obcy' | 'brak', url: string | null, log: string | null, detal: string,
- *   obcy: import('./serwer.mjs').ObcySerwer | null, naprawa?: string }} WynikRestartu
+ *   obcy: import('./serwer.mjs').ObcySerwer | null, naprawa?: string, sygnaturyBlokera: import('./adapter.mjs').SygnaturaBlokera[],
+ *   krokStacku?: boolean, przebudowa?: boolean }} WynikRestartu
+ * sygnaturyBlokera: z adaptera stacku (D12) — autopilot przekazuje je do detekcji blokera w review fazy;
+ * krokStacku: porazka kroku stacku przed serwerem, przyczyna poza kodem fazy; przebudowa: restart tego nie usunie, autopilot robi STOP
  */
 
 /**
@@ -151,22 +179,27 @@ export async function startE2e(projekt, sciezka, { uruchom, narzedzia = NARZEDZI
  * @param {string} projekt
  * @param {string} sciezka katalog zadania wzgledem projektu
  * @param {number} faza
+ * @param {{ kroki?: Pick<typeof KROKI_STACKU, 'przedStartem'>, politykaObcego?: 'stop' | 'zastap' }} [opcje] domyslnie z adaptera stacku, testy podstawiaja wlasne
  * @returns {Promise<WynikRestartu>}
  */
-export async function restartFazy(projekt, sciezka, faza) {
+export async function restartFazy(projekt, sciezka, faza, { kroki = KROKI_STACKU, politykaObcego = POLITYKA_OBCEGO } = {}) {
   const zadania = plikZadania(join(projekt, sciezka), '-zadania.md')
   const scenariusze = zadania ? doOdegrania(zadania.tresc, faza).length : 0
   const { figmaScreens } = potrzebyZadania(projekt, sciezka)
   const env = envE2e(projekt)
   const konf = env ? konfiguracja(projekt, env) : null
   /** @type {WynikRestartu} */
-  const wynik = { status: 'pominieto', faza, scenariusze, figmaScreens, serwer: 'brak', url: konf?.url ?? null, log: null, detal: '', obcy: null }
+  const wynik = { status: 'pominieto', faza, scenariusze, figmaScreens, serwer: 'brak', url: konf?.url ?? null, log: null, detal: '', obcy: null, sygnaturyBlokera: SYGNATURY_BLOKERA }
   if (!scenariusze && !figmaScreens) return { ...wynik, detal: `faza ${faza} bez scenariuszy [E2E] i makiet — serwer niepotrzebny` }
   if (!env || !konf || konf.blad) return { ...wynik, status: 'niepowodzenie', detal: konf?.blad ?? `brak ${PLIK_ENV}` }
-  const serwer = await uruchomSerwer(projekt, konf, env, { odNowa: true })
+  // Bez dowodu poStarcie: ten raz na run robi start, a restart stoi przed kazda faza.
+  const przed = kroki.przedStartem(projekt, env)
+  if (!przed.ok) return { ...wynik, status: 'niepowodzenie', detal: przed.detal, naprawa: przed.naprawa, krokStacku: true, przebudowa: przed.przebudowa === true }
+  const serwer = await uruchomSerwer(projekt, konf, env, { odNowa: true, politykaObcego })
   // Obcy serwer zajal port w trakcie runu: przyczyna poza kodem fazy — bez logu dla correctness; naprawa osobno (operator, log),
   // bo `detal` idzie do testera jako przyczyna trybu bez przegladarki.
   if (serwer.obcy) return { ...wynik, status: 'niepowodzenie', serwer: 'obcy', obcy: serwer.obcy, detal: serwer.blad ?? '', naprawa: naprawaObcego(konf, serwer.obcy) }
   if (serwer.blad) return { ...wynik, status: 'niepowodzenie', log: konf.log, detal: serwer.blad }
-  return { ...wynik, status: 'gotowe', serwer: 'uruchomione', log: konf.log, detal: `serwer uruchomiony od nowa („${konf.start}”), odpowiada na ${konf.zdrowie}` }
+  const zastapiony = serwer.zastapiony ? `; zastapiony obcy serwer PID ${serwer.zastapiony.pid} (${serwer.zastapiony.komenda})` : ''
+  return { ...wynik, status: 'gotowe', serwer: 'uruchomione', log: konf.log, detal: `serwer uruchomiony od nowa („${konf.start}”), odpowiada na ${konf.zdrowie}${zastapiony}` }
 }

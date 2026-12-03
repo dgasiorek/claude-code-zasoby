@@ -12,14 +12,19 @@
 #   sync-template.sh --force      # aplikuj nawet gdy SHA szablonu == ostatni sync
 #
 # Zmienne środowiskowe (nadpisania, głównie do testów):
-#   TEMPLATE_REPO_URL   domyślnie https://github.com/AIBiz-Automatyzacje/claude-code-starter.git
+#   TEMPLATE_REPO_URL   domyślnie szablon.repo z .claude/stack/profil.json projektu, bez niego
+#                       https://github.com/AIBiz-Automatyzacje/claude-code-starter.git
 #   TEMPLATE_BRANCH     domyślnie main
 #   TEMPLATE_LOCAL_SRC  lokalna ścieżka do źródła zamiast klonowania (do testów)
 #   PROJECT_DIR         katalog projektu docelowego (domyślnie: $CLAUDE_PROJECT_DIR / git toplevel / pwd)
 
+# Caly skrypt w bloku { …; exit; }: bash parsuje blok w calosci przed wykonaniem. Bez niego sync, ktory podmienia ten plik
+# (szablon zmienil sync-template.sh), konczyl skrypt z nowej tresci od starego offsetu — blad skladni, pliki podmienione,
+# marker wersji i manifest nie (dashboard 02.11). `exit` przed `}` nie pozwala czytac pliku dalej po podmianie.
+{
 set -euo pipefail
 
-REPO_URL="${TEMPLATE_REPO_URL:-https://github.com/AIBiz-Automatyzacje/claude-code-starter.git}"
+DOMYSLNE_REPO="https://github.com/AIBiz-Automatyzacje/claude-code-starter.git"
 BRANCH="${TEMPLATE_BRANCH:-main}"
 LOCAL_SRC="${TEMPLATE_LOCAL_SRC:-}"
 
@@ -51,6 +56,28 @@ fi
 
 command -v git >/dev/null 2>&1 || { echo "BŁĄD: brak 'git' w PATH." >&2; exit 3; }
 
+# --- Ustal repo szablonu ---
+# Wariant stacku publikuje się do własnego repo (Expo: workspace-template-mobile), więc domyślny adres niesie profil stacku
+# projektu: klucz szablon.repo w .claude/stack/profil.json (plan szablonu mobile z rdzenia, IU-3.4). Bez profilu, klucza albo
+# node zostaje claude-code-starter; TEMPLATE_REPO_URL wygrywa z oboma. Niepoprawny klucz to błąd, nie cichy powrót do
+# claude-code-starter: projekt mobile dostałby wariant web.
+repo_z_profilu() {
+  local profil="$PROJECT_DIR/$MANAGED_ROOT/stack/profil.json"
+  [[ -f "$profil" ]] && command -v node >/dev/null 2>&1 || return 0
+  node -e '
+    const profil = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+    const repo = profil.szablon?.repo
+    if (repo === undefined) process.exit(0)
+    if (typeof repo !== "string" || !/^(https:\/\/|ssh:\/\/|git@|file:\/\/)\S+$/.test(repo)) process.exit(1)
+    process.stdout.write(repo)
+  ' "$profil"
+}
+if ! PROFIL_REPO="$(repo_z_profilu)"; then
+  echo "BŁĄD: niepoprawny szablon.repo w $MANAGED_ROOT/stack/profil.json (oczekiwany adres git)." >&2
+  exit 7
+fi
+REPO_URL="${TEMPLATE_REPO_URL:-${PROFIL_REPO:-$DOMYSLNE_REPO}}"
+
 VERSION_FILE="$PROJECT_DIR/$MANAGED_ROOT/.template-version"
 MANIFEST_FILE="$PROJECT_DIR/$MANAGED_ROOT/.template-manifest"
 # Odciski plików (hash gita) z chwili syncu — telemetria porównuje z nimi skrypt, który się faktycznie wykonał
@@ -76,7 +103,8 @@ doctor_pierwszej_instalacji() {
 }
 
 # Runner testów projektu (P22 A1) — przy każdym syncu, nie tylko pierwszym: vitest/jest bez wykluczenia .claude/**
-# zbiera testy maszynerii (node:test) i autopilot zatrzymuje się na `npm test` na starcie. Linia tylko przy problemie, z gotową poprawką.
+# zbiera pliki testów spod .claude/ (testy sprzed wykluczenia __tests__/ z synca, ich kopie w .backups/, własne testy projektu)
+# i autopilot zatrzymuje się na `npm test` na starcie. Linia tylko przy problemie, z gotową poprawką.
 runner_testow() {
   local skrypt="$PROJECT_DIR/$MANAGED_ROOT/scripts/doctor/runner-testow.mjs" wynik element stan szczegol poprawka
   [[ -f "$skrypt" ]] && command -v node >/dev/null 2>&1 || return 0
@@ -84,6 +112,19 @@ runner_testow() {
   IFS=$'\t' read -r element stan szczegol poprawka <<< "$wynik"
   [[ "$stan" == BRAK ]] || return 0
   echo "RUNNER TESTÓW: $szczegol — poprawka: $poprawka"
+}
+
+# Higiena projektu (02.11) — przy każdym syncu: sync przenosi tylko maszynerię .claude/, a stara baza wiedzy, przerośnięty
+# CLAUDE.md, pozostałości starego zestawu czy bajt NUL w wiedzy przechodziły niezauważone. Linia tylko przy problemie, z naprawą.
+# Pierwsza instalacja pokazuje te same wiersze w tabeli doctora.
+higiena_projektu() {
+  local skrypt="$PROJECT_DIR/$MANAGED_ROOT/scripts/doctor/higiena.mjs" wynik element stan szczegol naprawa
+  [[ -n "$LOCAL_SHA" && -f "$skrypt" ]] && command -v node >/dev/null 2>&1 || return 0
+  wynik="$(node "$skrypt" "$PROJECT_DIR" 2>/dev/null)" || return 0
+  while IFS=$'\t' read -r element stan szczegol naprawa; do
+    [[ "$stan" == UWAGA ]] && echo "HIGIENA: $element — $szczegol — naprawa: $naprawa"
+  done <<< "$wynik"
+  return 0
 }
 
 
@@ -119,25 +160,39 @@ fi
 LOCAL_SHA=""
 [[ -f "$VERSION_FILE" ]] && LOCAL_SHA="$(tr -d ' \n' < "$VERSION_FILE" 2>/dev/null || true)"
 
+# Weryfikacja partii 26–45, punkt 55 (27): pierwszy sync po wyłączeniu testów maszynerii idzie jeszcze starym skryptem z projektu,
+# kopiuje testy, wpisuje je do manifestu i zapisuje nowy SHA — następny sync kończył się UP_TO_DATE i testy zostawały do kolejnego
+# commitu szablonu. Manifest ze ścieżką __tests__/ wymusza pełną ścieżkę: testy trafiają do REMOVE.
+STARE_TESTY=0
+[[ -f "$MANIFEST_FILE" ]] && grep -q '/__tests__/' "$MANIFEST_FILE" && STARE_TESTY=1
+
 # --- Szybkie wyjście, gdy nic się nie zmieniło ---
-if [[ "$FORCE" -eq 0 && -n "$LOCAL_SHA" && "$LOCAL_SHA" == "$UPSTREAM_SHA" ]]; then
+if [[ "$FORCE" -eq 0 && "$STARE_TESTY" -eq 0 && -n "$LOCAL_SHA" && "$LOCAL_SHA" == "$UPSTREAM_SHA" ]]; then
   echo "STATUS: UP_TO_DATE"
   echo "SHA: $UPSTREAM_SHA"
   echo "Szablon jest aktualny — brak zmian w workflow do zaciągnięcia."
   runner_testow
+  higiena_projektu
   exit 0
 fi
 
-# --- Zbuduj listę plików zarządzanych przez szablon ($MANAGED_ROOT/**, trackowane, bez wykluczeń) ---
+# --- Zbuduj listę plików zarządzanych przez szablon ($MANAGED_ROOT/**, trackowane, bez wykluczeń i bez testów) ---
 is_excluded() {
   local p="$1"
   for ex in "${EXCLUDE_PATHS[@]}"; do [[ "$p" == "$ex" ]] && return 0; done
   return 1
 }
 
+# Testy maszynerii (__tests__/) to testy repo szablonu: importują ajv, yaml i stacks/, których projekt nie ma, a w projekcie
+# nic ich nie uruchamia (aa-exam po syncu: 11 z 1390 czerwonych wyglądało jak uszkodzony sync). Filtr stoi tutaj, a nie
+# w EXCLUDE_PATHS: plik spoza MANAGED, który jest w manifeście poprzedniego syncu, trafia do REMOVE (backup, usunięcie),
+# więc testy zsynchronizowane wcześniej znikają, zamiast zostać jako pliki spoza szablonu.
+is_test_path() { [[ "$1" == */__tests__/* ]]; }
+
 declare -a MANAGED=()
 while IFS= read -r -d '' rel; do
   is_excluded "$rel" && continue
+  is_test_path "$rel" && continue
   MANAGED+=("$rel")
 done < <(git -C "$SRC" ls-files -z "$MANAGED_ROOT")
 
@@ -203,6 +258,7 @@ if [[ "${#ADD[@]}" -eq 0 && "${#UPDATE[@]}" -eq 0 && "${#REMOVE[@]}" -eq 0 ]]; t
   zapisz_hashe
   echo "APPLIED: brak różnic w plikach — zaktualizowano tylko marker wersji."
   runner_testow
+  higiena_projektu
   doctor_pierwszej_instalacji
   exit 0
 fi
@@ -286,4 +342,7 @@ fi
 # N2: instrukcje i skille są buforowane w sesji — autopilot w sesji sprzed syncu działałby na starej maszynerii.
 echo "NOWA SESJA: .claude/ się zmieniło — otwórz nową sesję Claude Code przed /dev-autopilot-wf (bieżąca sesja ma w pamięci starą maszynerię)."
 runner_testow
+higiena_projektu
 doctor_pierwszej_instalacji
+exit
+}

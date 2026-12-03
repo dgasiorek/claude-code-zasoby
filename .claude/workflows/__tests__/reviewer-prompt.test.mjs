@@ -78,7 +78,8 @@ test('fokus: os z blokiem polecen w pliku roli niesie w fokusie sama nazwe osi',
 // Bloki doklejane do polecen reviewerow (granice zaufania dla osi i sceptykow, limit P3, mapa zmian, tryb re-review)
 // wg zasad pisania: powod zamiast nacisku. Wersaliki zostaja w liniach-znacznikach `===` i w skrotach oraz nazwach typow.
 const WERSALIKI = /\b[A-Z]{3,}\b/g
-const SKROTY = new Set(['API', 'ETL', 'OPERATOR', 'JSON'])
+// DECYZJA i OPERATOR to nazwy typow findingu ze schematu, nie nacisk.
+const SKROTY = new Set(['API', 'ETL', 'OPERATOR', 'DECYZJA', 'JSON'])
 const BLOKI = [
   ['BLOK_ZAUFANIE', 'const BLOK_ZAUFANIE = `', '=== KONIEC BLOKU'],
   ['BLOK_LIMIT_P3', 'const BLOK_LIMIT_P3 = `', '=== KONIEC BLOKU'],
@@ -183,4 +184,57 @@ test('correctness (E5-12): PATCH z migawki, cykl zycia + jednorazowy znacznik, b
   assert.match(pozycja(tresc, /^- Wypisz każdą wartość graniczną/), /bajt[^.]*× 12/)
   assert.match(pozycja(tresc, /^- \(zapis do pamięci podręcznej/), /kursor[^.]*mutacj/)
   assert.equal(liczbaPolecen(tresc), 19)
+})
+
+// 6a pkt 111 (1): propozycje compoundu vibersi etapow 6a i 6b wpiete w istniejace pozycje — liczba polecen bez zmian.
+test('correctness (6a): cztery stany zapytania w pozycji o galeziach widoku; security (6b): sekret dostawcy sprawdzany u dostawcy w pozycji o kluczu testowym', () => {
+  const galezie = pozycja(rola('correctness-reviewer'), /^- \(komponent z rozgałęzieniem renderowania/)
+  assert.match(galezie, /data === undefined/)
+  assert.match(galezie, /cztery stany[^.]*dane i błąd odświeżenia/)
+  assert.match(galezie, /stara lista bez komunikatu błędu i bez ponowienia[^.]*P2/)
+  assert.equal(liczbaPolecen(rola('correctness-reviewer')), 19)
+  const sekrety = pozycja(rola('security-sentinel'), /^- Przeszukaj diff fazy pod kątem sekretów/)
+  assert.match(sekrety, /przed zapisem pyta dostawcę/)
+  assert.match(sekrety, /sam prefiks[^.]*P2/)
+  assert.equal(liczbaPolecen(rola('security-sentinel')), 33)
+})
+
+// 6a pkt 111 (2): falszywy sukces skryptu celu prod (vibersi konfiguruj.sh, PR #15 zmergowany z otwartym P3) = P2 w wadze
+// correctness i test-coverage — w istniejacych pozycjach wagi, liczba polecen bez zmian.
+test('waga (6a pkt 111): falszywy sukces skryptu celu prod to P2, nie P3 — correctness i test-coverage', () => {
+  const kod = pozycja(rola('correctness-reviewer'), /^- Nadaj P1/)
+  assert.match(kod, /[Ff]ałszywy sukces skryptu[^.]*`prod`[^.]*P2, nie P3/)
+  assert.match(kod, /jq -r[^.]*pusty rozjazd/)
+  const testy = pozycja(rola('test-coverage-reviewer'), /^- Nadaj P1/)
+  assert.match(testy, /pustej albo niepoprawnej odpowiedzi[^.]*`prod`[^.]*P2, nie P3/)
+  assert.equal(liczbaPolecen(rola('correctness-reviewer')), 19)
+  assert.equal(liczbaPolecen(rola('test-coverage-reviewer')), 18)
+})
+
+// 6a pkt 113: propozycja compoundu vibersi PR #16 (correctness ← spojnosc-dwoch-systemow, strażnik jq) wpieta w pozycje
+// o parserach — wejscie puste, null, sklejone obiekty, kontrola ksztaltu; P2 dla celu prod, P3 poza nim.
+test('correctness (PR #16 vibersi): straznik jq na odpowiedzi HTTP w pozycji o parserach — puste cialo, null, sklejone obiekty', () => {
+  const parsery = pozycja(rola('correctness-reviewer'), /^- \(wyrażenie regularne, ręczny parser albo `jq`/)
+  assert.match(parsery, /pustego ciała, `null` i dwóch sklejonych obiektów/)
+  assert.match(parsery, /jq -se 'length == 1/)
+  assert.match(parsery, /P2 w skrypcie celu `prod`/)
+  assert.equal(liczbaPolecen(rola('correctness-reviewer')), 19)
+})
+
+// 6a pkt 115: propozycja compoundu vibersi PR #20 (correctness ← sciezka-bledu, przerwany odczyt ciala 429) wpieta
+// w pozycje o limitach czasu wywolan sieci — odczyt ciala pod tym samym AbortSignal nie moze zmienic wyniku statusu.
+test('correctness (PR #20 vibersi): przerwany odczyt ciala po fetch z AbortSignal.timeout w pozycji o limitach czasu', () => {
+  const siec = pozycja(rola('correctness-reviewer'), /^- Dla każdego wywołania sieci i klienta bazy/)
+  assert.match(siec, /pod tym samym `AbortSignal\.timeout`/)
+  assert.match(siec, /`TimeoutError`\/`AbortError`, `TypeError`/)
+  assert.match(siec, /429 → `'limit'` zamienione na ogólny `'blad'`/)
+  assert.match(siec, /strumień ciała rzuca `DOMException`, to finding P2/)
+  assert.equal(liczbaPolecen(rola('correctness-reviewer')), 19)
+})
+
+// Pilot mobile W33 (run 3): reviewer zgodności zgłosił P2 „scenariusz [E2E] nie był uruchomiony w chwili review”, a tester
+// odgrywa scenariusze w tym samym review, po reviewerach.
+test('rola spec-compliance: niezaznaczony [E2E] w chwili przeglądu nie jest findingiem', () => {
+  const rola = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'agents', 'spec-compliance-reviewer.md'), 'utf8')
+  assert.match(rola, /^- Pomijaj stan checkboxów `\[E2E\]`: scenariusze odgrywa tester w tym samym review, po reviewerach/m)
 })

@@ -25,7 +25,8 @@ bash .claude/templates/smoke-autopilot/przygotuj-kopie.sh <projekt-zrodlowy> <ka
   `.claude/.backups/` w `.git/info/exclude`;
 - sync maszynerii z LOKALNEGO szablonu (pliki sledzone przez gita — zacommituj zmiany `.claude/` przed skryptem) → commit;
 - fixture zadania do `docs/active/smoke-autopilot/` i `docs/plans/` + (projekt pnpm workspace) pakiet `packages/smoke-autopilot`
-  z plikami z `pakiet/`, `pnpm install` → commit. Git kopii czysty;
+  z plikami z `pakiet/`, zapis przegladu spojnosci planu (`plan.mjs spojnosc … --zapisz`; bez niego autopilot zatrzymuje swieze
+  zadanie na starcie), `pnpm install` → commit. Git kopii czysty;
 - **doctor kopii** `.claude/scripts/doctor/doctor.sh <kopia>` — tabela narzedzi wyliczonych z projektu. Brak obowiazkowego = kod 8,
   runu NIE odpalaj: zainstaluj wg kolumny „Instalacja” i sprawdz ponownie;
 - **bazowe bramki** `pnpm typecheck` + `pnpm test` w kopii (log `.git/smoke-bramki.log`). Czerwone = kod 7, runu NIE odpalaj:
@@ -33,7 +34,8 @@ bash .claude/templates/smoke-autopilot/przygotuj-kopie.sh <projekt-zrodlowy> <ka
   (smoke P0, `wf_75b15ba0-837`: testy z data, ktora minela). Napraw w kopii osobnym commitem, sprawdz ponownie.
 
 Potem: otworz kopie w OSOBNEJ sesji desktop (efort sesji `medium` — porownania kosztu zaleza od efortu) i uruchom
-`/dev-autopilot-wf docs/active/smoke-autopilot`. Odczyt: `docs/reviews/2026-09-19-analiza-pipeline/skrypty/smoke_odczyt.py <wf_id>`
+`/dev-autopilot-wf docs/active/smoke-autopilot` osobna wiadomoscia z samym tym poleceniem (wiadomosc startowa dostaje kazdy agent
+runu; warunki i prosby wysylasz wczesniej). Odczyt: `docs/reviews/2026-09-19-analiza-pipeline/skrypty/smoke_odczyt.py <wf_id>`
 (porownanie z referencja). Po odczycie kopie usun (tylko za zgoda operatora na dokladna sciezke).
 
 ## Co fixture celowo cwiczy
@@ -47,8 +49,8 @@ Potem: otworz kopie w OSOBNEJ sesji desktop (efort sesji `medium` — porownania
 - **Format zadania z `/dev-plan`.** Plan techniczny `plan-techniczny-smoke-autopilot.md` ma format scalonego `/dev-plan` (fazy, IU
   z tabela plikow), a pliki `smoke-autopilot-{plan,kontekst,zadania}.md` sa wynikiem generatora planowania
   (`.claude/scripts/plan/`), nie recznym zapisem. Po zmianie planu albo generatora:
-  `node .claude/templates/smoke-autopilot/generuj-fixture.mjs --zapisz`; test `__tests__/fixture-zadania.test.mjs` pilnuje
-  zgodnosci i walidacji planu po podstawieniu placeholderow.
+  `node .claude/templates/smoke-autopilot/generuj-fixture.mjs --zapisz`; test w repo szablonu pilnuje zgodnosci i walidacji
+  planu po podstawieniu placeholderow.
 - **Pozycja `[Manual]`** (scenariusz planu → `## Operator checklist faza 1` w zadaniach) — dodatnia galaz fazy "Smoke operatora" (complete-wf).
 - **E2E w dwoch fazach (P14).** IU-2 tworzy statyczna strone `{{KATALOG_STRONY}}/smoke-autopilot.html` (katalog `public`
   aplikacji Vite z najplytszego `vite.config.*`, bez Vite — `public/` w korzeniu), IU-3 w fazie 2 dopisuje jej linie. Scenariusz
@@ -66,9 +68,9 @@ Potem: otworz kopie w OSOBNEJ sesji desktop (efort sesji `medium` — porownania
 1. Status OK, 2 fazy, gate CZYSTE lub ZASTRZEZENIA, zadanie zarchiwizowane, `mapa-funkcji.md` skilla weryfikacji z wpisami `smoke-strona` i `smoke-strona-faza-2`.
 2. Review: >= 1 potwierdzony P2 na tescie happy path; fix go naprawia.
 2a. Bramki (wynik agenta `domkniecie:faza-1` w `journal.jsonl`, pole `bramki`): `eslint` porazka z `no-empty`,
-   `migracje` porazka; `poNaprawie` obu = `ok`; `stryker` z trafieniami (pole `mutanty` niepuste — test `typeof` przepuszcza
-   mutanty sumy); suma `sekundy` bramek <= 143. Commit fazy: migracja bez zmian wzgledem bazy, `catch` raportuje albo rzuca,
-   nowy `supabase/migrations.sum`. Rekord telemetrii fazy: `bramki.eslint.status = "porazka"`.
+   `migracje` porazka; `poNaprawie` obu = `ok`; `stryker` z trafieniami (pole `trafienia` > 0 przy statusie `ok` — test `typeof` przepuszcza
+   mutanty sumy; ktore mutanty, podaje finding review); suma `sekundy` bramek <= 143. Commit fazy: migracja bez zmian wzgledem bazy, `catch` raportuje albo rzuca,
+   `supabase/migrations.sum` nowy, a w projekcie, ktory juz go ma, bez zmian. Rekord telemetrii fazy: `bramki.eslint.status = "porazka"`.
 3. Asercje fazy "Smoke operatora" (complete-wf):
    - log complete-wf: `Smoke operatora: docs/operator/<data>-smoke-autopilot-smoke.md (N pozycji)` BEZ fragmentu
      `UWAGA: ... [E2E] nieuruchomionych` (e2eNieuruchomione musi byc 0: `smoke-strona` odznaczony po PASS,
@@ -96,12 +98,12 @@ Potem: otworz kopie w OSOBNEJ sesji desktop (efort sesji `medium` — porownania
 2. **Srodowisko:** `.env.e2e` w korzeniu kopii (w `.gitignore` projektu) z kluczami dedykowanej bazy e2e (`.claude/templates/e2e-env/README.md`)
    i komenda startu samej aplikacji z Vite — w monorepo `pnpm run dev` korzenia uruchamia wszystkie pakiety i przekazuje im flagi
    Vite. Przyklad monorepo z pakietem `@oferty/dashboard`: `E2E_START="pnpm --filter @oferty/dashboard exec vite --mode e2e --port 5174 --strictPort"`.
-   Pusta baza e2e: `supabase db push --db-url "$SUPABASE_E2E_DB_URL" --include-all` raz przed runem (db-sync fazy jest wtedy
-   przyrostowy). Sprawdzenie: `node .claude/scripts/e2e/e2e.mjs sprawdz --zadanie docs/active/smoke-autopilot` = `gotowe`.
+   Pusta baza e2e: `supabase db push --db-url "$SUPABASE_E2E_DB_URL" --include-all --yes` raz przed runem (db-sync fazy jest wtedy
+   przyrostowy). Baza z lokalnego `supabase start` poza kopia: port bazy musi byc rowny `[db] port` z `supabase/config.toml` kopii, bo `db push --db-url` na innym porcie wymusza TLS i dostaje odmowe. Sprawdzenie: `node .claude/scripts/e2e/e2e.mjs sprawdz --zadanie docs/active/smoke-autopilot` = `gotowe`.
 3. **Skill weryfikacji:** `/weryfikacja-setup` w kopii (szkielet, fakty z kodu, przejscie na zywo, commit) — tester czyta
    `.claude/skills/weryfikacja/`, a archiwizacja dopisuje flow zadania do `mapa-funkcji.md`.
-4. **Przebieg (2):** swiezy run; po domknieciu fazy 1 (log `Faza 2` / execute fazy 2 w toku) z drugiego terminala w kopii
-   `node .claude/scripts/e2e/e2e.mjs stop`. Oczekiwane: `smoke-strona` PASS z dowodem, `smoke-strona-faza-2` → `[Manual]`
+4. **Przebieg (2):** swiezy run; zaraz po agencie `e2e:restart:faza-2` (log `E2E restart fazy 2`) z drugiego terminala w kopii
+   `node .claude/scripts/e2e/e2e.mjs stop`. Wczesniejszy stop nic nie da, bo ten restart stawia serwer od nowa (`restartFazy`, `odNowa: true`). Oczekiwane: `smoke-strona` PASS z dowodem, `smoke-strona-faza-2` → `[Manual]`
    z powodem, 0 STOP-ow w trakcie, run OK; telemetria `faza.e2e.manual` = 1 w fazie 2, `run.manual_razem` = 1.
 
 ## Test resume (scenariusz celowy)
@@ -116,9 +118,9 @@ Po jednym pelnym przebiegu mozna przetestowac wznowienie od fixa:
 
 ## Pliki
 
-- `przygotuj-kopie.sh` + `__tests__/przygotuj-kopie.test.mjs` (skladnia, `--dry-run`);
+- `przygotuj-kopie.sh` (skladnie i `--dry-run` sprawdza test w repo szablonu);
 - `pakiet/` — `package.json`, `tsconfig.json`, `vitest.config.ts` pakietu fixture (`passWithNoTests`: przed build pakiet nie ma testow);
-- `wstaw-pakiet.mjs` + `__tests__/wstaw-pakiet.test.mjs` — pakiet z konfiguracjami i devDependencies bramek (P6);
+- `wstaw-pakiet.mjs` — pakiet z konfiguracjami i devDependencies bramek (P6);
 - `plan-techniczny-smoke-autopilot.md` — plan techniczny fixture'u w formacie `/dev-plan`;
-- `smoke-autopilot-{plan,zadania,kontekst}.md` — pliki zadania z generatora (`generuj-fixture.mjs` + `__tests__/fixture-zadania.test.mjs`);
+- `smoke-autopilot-{plan,zadania,kontekst}.md` — pliki zadania z generatora (`generuj-fixture.mjs`);
   `{{KATALOG_KODU}}`, `{{KATALOG_STRONY}}` i `{{MIGRACJA}}` wstawia skrypt kopii.

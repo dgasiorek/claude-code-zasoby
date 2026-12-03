@@ -7,7 +7,7 @@
 // per ekran (`ekrany/<nazwa>.md`), pole IU `Makiety` i blok designerski liczony skryptem — builder dostaje tylko swoje ekrany.
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -66,11 +66,27 @@ test('sprawdzMakiety: ekran spoza figma_screens = blad; UI bez pola = uwaga; dat
     iu('IU-3', 'feature-builder-data', null), iu('IU-4', 'feature-builder-ui', '—')].join('\n'))
   const w = sprawdzMakiety(p, p.fazy.flatMap((f) => f.iu), tmpdir())
   assert.deepEqual(w.bledy, ['IU-1: Makiety reset — brak w figma_screens (dozwolone: logowanie, rejestracja)'])
-  assert.deepEqual(w.uwagi.map((u) => u.split(':')[0]), ['IU-2'])
+  // Zmiana kontraktu (punkt 30): `rejestracja` nie jest w polu zadnej jednostki — dochodzi uwaga o ekranie bez jednostki.
+  assert.deepEqual(w.uwagi.map((u) => u.split(':')[0]), ['IU-2', 'figma_screens'])
   const bez = plan([iu('IU-1', 'feature-builder-ui', '`logowanie`'), iu('IU-2', 'feature-builder-ui', '—')].join('\n'),
     'design_md: null\nfigma_spec: null\nfigma_screens: {}\noperator_prep: null')
   assert.deepEqual(sprawdzMakiety(bez, bez.fazy.flatMap((f) => f.iu), tmpdir()).bledy,
     ['IU-1: pole Makiety, a frontmatter nie ma figma_screens — usuń pole albo dodaj makiety'], '„—” bez makiet nie jest bledem; nazwa nie jest „obca”')
+})
+
+// Punkt 30 (dashboard E2): tester E2E porownuje tylko ekrany z pol Makiety jednostek fazy. Ekran z figma_screens, ktorego nie
+// wymienia zadna jednostka, wypadlby z porownan i ze smoke'u bez sladu — walidacja planu nazywa go w uwadze.
+test('sprawdzMakiety: ekran bez jednostki w planie z polem Makiety (takze samo „—”) = uwaga z nazwa; komplet i plan bez pola = bez tej uwagi', () => {
+  const oEkranach = (/** @type {ReturnType<typeof parsujPlan>} */ p) => sprawdzMakiety(p, p.fazy.flatMap((f) => f.iu), tmpdir()).uwagi.filter((u) => u.startsWith('figma_screens:'))
+  const zLuka = plan([iu('IU-1', 'feature-builder-ui', '`logowanie`'), iu('IU-2', 'feature-builder-data', null)].join('\n'))
+  assert.deepEqual(oEkranach(zLuka), ['figma_screens: rejestracja — żadna jednostka nie wymienia tych ekranów w polu Makiety, a tester E2E porównuje z makietą ekrany z pól Makiety jednostek fazy; dopisz je do jednostki, która je buduje, albo usuń z figma_screens'])
+  assert.deepEqual(sprawdzMakiety(zLuka, zLuka.fazy.flatMap((f) => f.iu), tmpdir()).bledy, [], 'uwaga, nie blad')
+  const komplet = plan([iu('IU-1', 'feature-builder-ui', '`logowanie`'), iu('IU-2', 'feature-builder-fullstack', '`rejestracja`')].join('\n'))
+  assert.deepEqual(oEkranach(komplet), [])
+  const sameKreski = plan(iu('IU-1', 'feature-builder-ui', '—'))
+  assert.deepEqual(oEkranach(sameKreski), ['figma_screens: logowanie, rejestracja — żadna jednostka nie wymienia tych ekranów w polu Makiety, a tester E2E porównuje z makietą ekrany z pól Makiety jednostek fazy; dopisz je do jednostki, która je buduje, albo usuń z figma_screens'])
+  const bezPola = plan([iu('IU-1', 'feature-builder-ui', null), iu('IU-2', 'feature-builder-data', null)].join('\n'))
+  assert.deepEqual(oEkranach(bezPola), [], 'plan sprzed pola: tester bierze wszystkie ekrany, uwage ma juz jednostka UI')
 })
 
 test('blokDesignerski: SPEC per ekran — builder dostaje naglowek SPEC, SPEC i PNG tylko swoich ekranow', (t) => {
@@ -159,4 +175,68 @@ test('kontekst designerski (dev-plan krok E): agenci w czesciach, zrzuty do plik
   assert.match(szablon, /\| `\*\*Makiety:\*\*` \| nazwy z `figma_screens`/)
   const skill = readFileSync(resolve(KATALOG, '../../../skills/dev-plan/SKILL.md'), 'utf8')
   assert.match(skill, /- \*\*Makiety\*\* — w planie z `figma_screens` każda IU ui\/fullstack wymienia ekrany/)
+})
+
+// Punkt 41 (aa-exam E3, IU-12): obecny mail logowania mial powitanie z imieniem, makieta nie, a granica zakresu zabraniala tekstow
+// spoza makiet — builder zwrocil `blocked` i run stanal. Jednostka, ktora zmienia istniejacy plik wedlug makiety, wypisuje w polu
+// „Znika z obecnej wersji”, czego makieta nie ma, z decyzja przy kazdym elemencie.
+const TABELA = (/** @type {string} */ akcja) => `**Pliki:**\n\n| Akcja | Plik | Linie dziś → po | Wymiary | Werdykt |\n|---|---|---|---|---|\n| ${akcja} | \`src/mail.ts\` | 8 → 40 | — | zostaje |\n`
+/** @param {{ akcja?: string, makiety?: string, znika?: string | null }} [o] @returns {string} */
+const iuPrzebudowy = ({ akcja = 'Modyfikuj', makiety = '`logowanie`', znika = null } = {}) =>
+  `- [ ] **IU-1: Mail logowania**\n\n**Cel:** c\n\n${TABELA(akcja)}\n**Delegate to:** feature-builder-fullstack\n\n**Makiety:** ${makiety}\n${znika === null ? '' : `\n**Znika z obecnej wersji:**${znika}\n`}\n**Scenariusze testowe:**\n- [Unit] mail bez powitania\n`
+const UWAGA_ZNIKA = 'IU-1: jednostka zmienia istniejący plik według makiety, a nie ma pola „Znika z obecnej wersji” — wypisz elementy obecnej wersji, których makieta nie ma, z decyzją przy każdym, albo „—”'
+/** @param {ReturnType<typeof parsujPlan>} p @returns {string[]} */
+const oZnikaniu = (p) => sprawdzMakiety(p, p.fazy.flatMap((f) => f.iu), tmpdir()).uwagi.filter((u) => u.includes('Znika z obecnej wersji'))
+
+test('pole „Znika z obecnej wersji”: lista z decyzjami, „—” = nic nie znika, brak pola, puste pole i placeholder = null', () => {
+  const lista = '\n- powitanie z imieniem (`email.service.ts:58`) — znika (R25)\n- stopka z adresem — zostaje (D3)'
+  const p = plan(iuPrzebudowy({ znika: lista }))
+  assert.equal(jednostka(p, 'IU-1').znika, lista.trim())
+  assert.deepEqual(jednostka(p, 'IU-1').problemy, [], 'lista pola nie jest problemem parsera')
+  assert.equal(jednostka(p, 'IU-1').scenariusze.length, 1, 'pole nie zjada scenariuszy')
+  assert.equal(jednostka(plan(iuPrzebudowy({ znika: ' —' })), 'IU-1').znika, '—')
+  for (const znika of [null, '', ' *(opcjonalne)*']) assert.equal(jednostka(plan(iuPrzebudowy({ znika })), 'IU-1').znika, null, JSON.stringify(znika))
+})
+
+test('sprawdzMakiety: Modyfikuj + Makiety bez pola „Znika z obecnej wersji” = uwaga; pole (lista albo „—”), sam Stwórz, Makiety „—” = bez uwagi', () => {
+  const bez = plan(iuPrzebudowy())
+  assert.deepEqual(oZnikaniu(bez), [UWAGA_ZNIKA])
+  assert.deepEqual(sprawdzMakiety(bez, bez.fazy.flatMap((f) => f.iu), tmpdir()).bledy, [], 'uwaga, nie blad')
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: ' —' }))), [])
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: '\n- powitanie z imieniem — znika (R25)' }))), [])
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ akcja: 'Stwórz' }))), [], 'nowy plik nie ma obecnej wersji')
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ akcja: 'Modyfikuj (e2e flow)' }))), [], 'plik flow to nie ekran')
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ makiety: '—' }))), [], 'jednostka bez ekranu z makiety')
+})
+
+// Weryfikacja partii 26–45, punkt 53: pole przechodzilo bez decyzji przy elemencie.
+test('pole „Znika z obecnej wersji”: element bez „znika” albo „zostaje” = uwaga z linia (nie blad); „—” i komplet decyzji = bez uwagi', () => {
+  const lista = '\n- powitanie z imieniem (`email.service.ts:58`) — znika (R25)\n- stopka z adresem (`email.service.ts:90`)\n1. logo w naglowku — Zostaje (D3)\n* link wypisu'
+  const p = plan(iuPrzebudowy({ znika: lista }))
+  assert.deepEqual(oZnikaniu(p), [
+    'IU-1: pole „Znika z obecnej wersji” ma element bez decyzji „znika” albo „zostaje”: - stopka z adresem (`email.service.ts:90`)',
+    'IU-1: pole „Znika z obecnej wersji” ma element bez decyzji „znika” albo „zostaje”: * link wypisu',
+  ])
+  assert.deepEqual(sprawdzMakiety(p, p.fazy.flatMap((f) => f.iu), tmpdir()).bledy, [], 'uwaga, nie blad')
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: ' imię w powitaniu' }))), ['IU-1: pole „Znika z obecnej wersji” ma element bez decyzji „znika” albo „zostaje”: imię w powitaniu'], 'pole bez listy = jeden element')
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: ' imię w powitaniu — znika' }))), [])
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: ' —' }))), [])
+  // Walidacja 51–55, punkt 61: liczba mnoga i decyzja w linii kontynuacji pod elementem to tez decyzja; podobne slowa nie.
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: '\n- filtry i sortowanie (`Lista.tsx:40`) — znikają (R3)\n- linki w stopce — zostają\n- powitanie z imieniem (`email.service.ts:58`)\n  — znika (R25)\n2) baner\n   zostaje do etapu 5' }))), [])
+  assert.deepEqual(oZnikaniu(plan(iuPrzebudowy({ znika: '\n- baner — pozostaje\n3. filtr — zanika\n- stopka — znikanie animowane' }))).map((u) => u.split(': ').pop()), ['- baner — pozostaje', '3. filtr — zanika', '- stopka — znikanie animowane'])
+  // Uwaga dotyczy kazdej jednostki z polem, takze z plikiem Stwórz (decyzja bez elementu i tak jest luka).
+  assert.equal(oZnikaniu(plan(iuPrzebudowy({ akcja: 'Stwórz', znika: '\n- baner' }))).length, 1)
+  assert.ok(sprawdzPlan(p, tmpdir()).uwagi.some((u) => u.endsWith(': * link wypisu')), 'sprawdzPlan niesie uwage')
+})
+
+test('sprawdzPlan niesie uwage o polu „Znika z obecnej wersji”, a szablony planu (rdzen i Expo) opisuja pole', () => {
+  const p = plan(iuPrzebudowy())
+  assert.ok(sprawdzPlan(p, tmpdir()).uwagi.includes(UWAGA_ZNIKA))
+  // W repo szablonu kopia Expo lezy w nakladce; w zbudowanym wariancie nakladki nie ma, a szablon pod .claude/ jest juz ta kopia.
+  const kopie = ['../../../skills/dev-plan/references/szablon-planu.md', '../../../../stacks/expo/nakladka/.claude/skills/dev-plan/references/szablon-planu.md']
+  for (const sciezka of kopie.filter((k, i) => i === 0 || existsSync(resolve(KATALOG, k)))) {
+    const szablon = readFileSync(resolve(KATALOG, sciezka), 'utf8')
+    assert.match(szablon, /\| `\*\*Znika z obecnej wersji:\*\*` \| `- <element obecnej wersji> \(<plik:linia>\) — znika \\\| zostaje \(<ID wymagania albo decyzji>\)`; `—` = nic nie znika \|/, sciezka)
+    assert.ok(szablon.indexOf('`**Teksty (verbatim):**`') < szablon.indexOf('`**Znika z obecnej wersji:**`'), `${sciezka}: po Tekstach`)
+  }
 })

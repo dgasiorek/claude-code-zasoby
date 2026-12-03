@@ -22,14 +22,20 @@ projektu), a dopasowany do stacku bieżącego projektu.
 To jedyne miejsce z tą ścieżką — template ma w jej miejscu znacznik
 `{{CODING_RULES}}`, który przy sklejaniu zastępujesz wartością stałej.
 
+**Stała ścieżki reguł stacku:** `STACK_RULES = .claude/rules/stack.md` (mechanizmy
+stacku do reguł kodu, np. wyjątki od zakazu `as`). Template ma w jej miejscu
+znacznik `{{STACK_RULES}}`.
+
 ## Wykonanie
+
+Najpierw `node .claude/scripts/pr/tryb-recenzji.mjs`. `recenzjaPr: "bez-bota"` znaczy, że operator zapisał wcześniej wybór „projekt bez bota recenzji”: zapytaj, czy projekt przechodzi na bota. Tak → po wygenerowaniu configu `node .claude/scripts/pr/tryb-recenzji.mjs --ustaw bot` i commit `.claude/projekt.json` razem z `.coderabbit.yaml`; nie → koniec bez zmian.
 
 1. **Sprawdź istniejący config.** Jeśli `.coderabbit.yaml` już istnieje w korzeniu
    repo — pokaż userowi diff względem tego, co byś wygenerował, i zapytaj, czy
    nadpisać. Nie nadpisuj bez potwierdzenia.
 
 2. **Wykryj stack.** Przeczytaj `package.json` (dependencies + devDependencies)
-   i strukturę katalogów. Sygnały detekcji są opisane przy każdym bloku w
+   i strukturę katalogów. Bloki się łączą: frontend i serwer w jednym repo dostają oba, Drizzle i Supabase dokładają swoje. Sygnały detekcji są opisane przy każdym bloku w
    `reference/stack-blocks.md`. Jeśli user podał stack w argumencie — użyj go
    zamiast detekcji. Jeśli detekcja jest niejednoznaczna (np. brak package.json) —
    zapytaj usera o stack, nie zgaduj.
@@ -40,13 +46,16 @@ To jedyne miejsce z tą ścieżką — template ma w jej miejscu znacznik
    - w `path_instructions` zostaw TYLKO wpisy dla katalogów, które istnieją
      w projekcie (wyjątek: świeży projekt przed init — wtedy zostaw z komentarzem,
      że filtry są przygotowane z wyprzedzeniem); wpisy z template'u bazowego
-     zostają zawsze — `e2e/seeds/` dopisuje pipeline,
-   - każdy znacznik `{{CODING_RULES}}` zastąp wartością stałej z sekcji
-     „Pliki skilla”,
+     zostają zawsze — `e2e/seeds/` dopisuje pipeline. Blok bez żadnego pasującego katalogu: dopasuj ścieżki do katalogu z kodem
+     tej warstwy; gdy go nie ma, wymień blok w raporcie, zamiast usuwać po cichu,
+   - śledzone katalogi z samym markdownem poza `docs/` (`git ls-files '*.md' | cut -d/ -f1 | sort -u`) wymień w raporcie jako
+     kandydatów do `path_filters` (piszemy_wirale PR #7: 26 z 27 wątków tury 1 dotyczyło notatek w `dev/`),
+   - każdy znacznik `{{CODING_RULES}}` i `{{STACK_RULES}}` zastąp wartością
+     stałej z sekcji „Pliki skilla”,
    - w `knowledge_base.code_guidelines.filePatterns` wpisz TYLKO istniejące pliki —
-     sprawdź kolejno: plik ze stałej `CODING_RULES`, `CLAUDE.md`, dodatkowe
-     konwencje w `docs/` (np. `docs/figma-build-conventions.md`); gdy pliku
-     ze stałej nie ma, usuń go także z pierwszej linii bloku `**/*.{ts,tsx}`,
+     sprawdź kolejno: pliki ze stałych `CODING_RULES` i `STACK_RULES`, `CLAUDE.md`,
+     dodatkowe konwencje w `docs/` (np. `docs/figma-build-conventions.md`); gdy pliku
+     ze stałej nie ma, usuń go także z bloku `**/*.{ts,tsx}`,
    - jeśli branch główny to nie `main` (sprawdź `git symbolic-ref refs/remotes/origin/HEAD`
      lub `git branch`) — popraw `base_branches`.
 
@@ -54,16 +63,24 @@ To jedyne miejsce z tą ścieżką — template ma w jej miejscu znacznik
 
 5. **Zwaliduj YAML.** Uruchom:
    ```bash
-   ruby -ryaml -e 't = File.read(".coderabbit.yaml"); c = YAML.load(t); abort "niepodstawiony {{CODING_RULES}}" if t.include?("{{CODING_RULES}}"); abort "tone_instructions > 250 zn." if c["tone_instructions"].to_s.size > 250; puts "YAML OK"'
+   ruby -ryaml -e 't = File.read(".coderabbit.yaml"); c = YAML.load(t); abort "niepodstawiony znacznik reguł" if t.match?(/\{\{(CODING|STACK)_RULES\}\}/); abort "tone_instructions > 250 zn." if c["tone_instructions"].to_s.size > 250; puts "YAML OK"'
    ```
    (systemowy ruby jest na macOS; gdyby go nie było — zwaliduj innym dostępnym
    parserem YAML). Błąd = napraw plik, nie pomijaj walidacji. Schemat CodeRabbit
    odrzuca `tone_instructions` dłuższe niż 250 znaków i nieznane klucze
    najwyższego poziomu — wtedy bot ignoruje cały plik bez komunikatu w PR.
-   Template skilla jest sprawdzany schematem w teście
-   `__tests__/generator.test.mjs`; dokładaj więc tylko klucze, które w nim są.
+   Template skilla jest sprawdzany schematem w teście repo szablonu
+   (`__tests__/generator.test.mjs`); dokładaj więc tylko klucze, które w nim są.
 
-6. **Zweryfikuj instalację aplikacji GitHub CodeRabbit** — zawsze, bo bez
+6. **Sformatuj Prettierem projektu**, gdy projekt go ma: zależność `prettier` w `package.json` albo plik konfiguracji
+   (`.prettierrc*`, `prettier.config.*`, klucz `prettier` w `package.json`). Uruchom przez menedżer pakietów projektu, np.:
+   ```bash
+   npx prettier --write .coderabbit.yaml
+   ```
+   Template trzyma domyślny styl Prettiera, ale projekt może mieć własny (np. `singleQuote`). Bez tego kroku pierwszy PR
+   z configiem pada na `format:check` (aa-exam PR #52). Projekt bez Prettiera: pomiń krok.
+
+7. **Zweryfikuj instalację aplikacji GitHub CodeRabbit** — zawsze, bo bez
    zainstalowanej aplikacji config jest martwym plikiem, a z repo tego nie widać.
    Instalacji nie da się wykonać z CLI, ale da się ją wykryć:
    ```bash
@@ -71,18 +88,20 @@ To jedyne miejsce z tą ścieżką — template ma w jej miejscu znacznik
    ```
    - Wynik zawiera ownera repo (porównaj z `gh repo view --json owner -q .owner.login`)
      → instalacja jest, odnotuj ✅.
-   - Wynik pusty, brak ownera albo błąd → uznaj instalację za BRAKUJĄCĄ (❌).
-     Sygnał potwierdzający: sprawdź, czy bot komentował ostatnie PR-y —
+   - Wynik pusty albo brak ownera → sprawdź komentarze bota niżej.
+   - Błąd 403 („authenticate with an access token authorized to a GitHub App”) znaczy, że tym tokenem nie da się tego sprawdzić,
+     nie że aplikacji brak. Rozstrzygają komentarze bota na ostatnich PR-ach, w wątku i przy kodzie:
      ```bash
      gh pr list --state merged --limit 3 --json number -q '.[].number'
      gh api "repos/{owner}/{repo}/issues/<nr>/comments" --jq '[.[] | select(.user.login == "coderabbitai[bot]")] | length'
+     gh api "repos/{owner}/{repo}/pulls/<nr>/comments" --jq '[.[] | select(.user.login == "coderabbitai[bot]")] | length'
      ```
-     Zero komentarzy bota na istniejących PR-ach = na pewno brak instalacji.
+     Komentarze są = ✅. Zero komentarzy na istniejących PR-ach = ❌. Repo bez PR-ów przy błędzie = „nieznana”: podaj link do sprawdzenia w przeglądarce.
 
-7. **Raport dla usera** — wszystkie 4 punkty poniżej, także gdy wszystko jest OK:
+8. **Raport dla usera** — wszystkie 4 punkty poniżej, także gdy wszystko jest OK:
    1. Wykryty stack + które bloki weszły do configu.
    2. Pliki wpisane do `code_guidelines.filePatterns`.
-   3. **Instalacja aplikacji GitHub CodeRabbit: ✅ albo ❌** (wynik kroku 6).
+   3. **Instalacja aplikacji GitHub CodeRabbit: ✅, ❌ albo „nieznana”** (wynik kroku 7).
       Przy ❌ powiedz wprost: „**Bez tego config NIE DZIAŁA.** Jednorazowy krok
       ręczny w przeglądarce (nie da się z CLI):
       https://github.com/apps/coderabbitai → Configure → zaznacz to repo."

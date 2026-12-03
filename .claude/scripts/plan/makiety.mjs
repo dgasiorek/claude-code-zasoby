@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs'
 import { join, posix } from 'node:path'
 
 import { ekranyFigmy, poleTekstowe } from './plan-techniczny.mjs'
+import { bezOgonkow } from './pola-iu.mjs'
 
 /** @typedef {import('./plan-techniczny.mjs').Plan} Plan */
 /** @typedef {import('./pola-iu.mjs').Jednostka} Jednostka */
@@ -32,8 +33,43 @@ function budujeUi(iu) {
 }
 
 /**
+ * Punkt 41 (aa-exam E3, IU-12: obecny mail z imieniem, makieta bez powitania, granica „bez tekstow spoza makiet”): jednostka,
+ * ktora zmienia istniejacy plik wedlug makiety, wypisuje w polu „Znika z obecnej wersji”, czego makieta nie ma, z decyzja przy
+ * kazdym elemencie. Bez pola decyzje produktowa podejmuje builder albo run staje na `blocked`.
+ * @param {Jednostka} iu
+ * @returns {boolean}
+ */
+export function przebudowujeBezDecyzji(iu) {
+  const modyfikuje = iu.pliki.some((p) => bezOgonkow(p.akcja).toLowerCase() === 'modyfikuj')
+  return Boolean(iu.makiety && iu.makiety.length) && modyfikuje && iu.znika === null
+}
+
+/**
+ * Weryfikacja partii 26–45, punkt 53: pole „Znika z obecnej wersji” przechodzilo bez decyzji przy elemencie, choc decyzja
+ * „znika” albo „zostaje” to cala jego tresc — bez niej builder i tak musi zgadywac. Elementy = pozycje listy pola; pole bez
+ * listy to jeden element. „—” (nic nie znika) nie ma elementow.
+ * @param {string | null} znika wartosc pola z parsera (null = brak pola)
+ * @returns {string[]} elementy bez slowa „znika” ani „zostaje”
+ */
+export function elementyBezDecyzji(znika) {
+  if (!znika || znika === '—') return []
+  const linie = znika.split('\n').map((l) => l.trim()).filter(Boolean)
+  // Walidacja 51–55, punkt 61: decyzja bywa w linii kontynuacji pod elementem i w liczbie mnogiej („znikają”, „zostają”) —
+  // linia bez znaku listy nalezy do elementu nad nia. Znak po slowie sprawdzany jawnie: `\b` nie zna polskich liter.
+  /** @type {string[]} */
+  const elementy = []
+  for (const l of linie) {
+    if (/^(?:[-*+]|\d+[.)])\s+/.test(l) || !elementy.length) elementy.push(l)
+    else elementy[elementy.length - 1] += ` ${l}`
+  }
+  const lista = linie.some((l) => /^(?:[-*+]|\d+[.)])\s+/.test(l)) ? elementy : [linie.join(' ')]
+  return lista.filter((l) => !/(?<![\p{L}\d])(?:znika(?:ją)?|zostaj[eą])(?![\p{L}\d])/iu.test(l))
+}
+
+/**
  * Bledy i uwagi walidacji planu: nazwa spoza `figma_screens` = blad (builder dostalby nieistniejacy ekran), jednostka UI bez pola
- * Makiety w planie z makietami = uwaga (dostanie wszystkie ekrany), pole Makiety w planie bez makiet = blad.
+ * Makiety w planie z makietami = uwaga (dostanie wszystkie ekrany), pole Makiety w planie bez makiet = blad, ekran bez jednostki
+ * w planie z polem Makiety = uwaga (tester E2E porownuje ekrany z pol Makiety jednostek fazy).
  * @param {Plan} plan
  * @param {Jednostka[]} jednostki
  * @param {string} projekt katalog projektu (pliki SPEC ekranow)
@@ -50,6 +86,10 @@ export function sprawdzMakiety(plan, jednostki, projekt) {
     if (brak.length) w.bledy.push(`figma_spec: SPEC podzielony na ekrany, brak ${brak.map((n) => `${katalog}/${n}.md`).join(', ')} — pobierz ekran ponownie (kontekst designerski, krok E)`)
   }
   for (const iu of jednostki) {
+    if (przebudowujeBezDecyzji(iu)) {
+      w.uwagi.push(`${iu.id}: jednostka zmienia istniejący plik według makiety, a nie ma pola „Znika z obecnej wersji” — wypisz elementy obecnej wersji, których makieta nie ma, z decyzją przy każdym, albo „—”`)
+    }
+    for (const l of elementyBezDecyzji(iu.znika)) w.uwagi.push(`${iu.id}: pole „Znika z obecnej wersji” ma element bez decyzji „znika” albo „zostaje”: ${l}`)
     if (iu.makiety === null) {
       if (ekrany.size && budujeUi(iu)) {
         w.uwagi.push(`${iu.id}: jednostka UI bez pola Makiety — builder dostanie wszystkie ${ekrany.size} ekrany i cały SPEC; wpisz ekrany, które buduje, albo „—”`)
@@ -59,6 +99,14 @@ export function sprawdzMakiety(plan, jednostki, projekt) {
     if (iu.makiety.length && !ekrany.size) w.bledy.push(`${iu.id}: pole Makiety, a frontmatter nie ma figma_screens — usuń pole albo dodaj makiety`)
     const obce = iu.makiety.filter((n) => ekrany.size && !ekrany.has(n))
     if (obce.length) w.bledy.push(`${iu.id}: Makiety ${obce.join(', ')} — brak w figma_screens (dozwolone: ${[...ekrany].join(', ')})`)
+  }
+  // Punkt 30 (dashboard E2, 45 ekranow): tester E2E porownuje z makieta tylko ekrany z pol Makiety jednostek fazy, wiec ekran,
+  // ktorego nie wymienia zadna jednostka, nie trafia do zadnego porownania ani do punktow wizualnych smoke'u. Plan bez zadnego pola
+  // (sprzed P21) pomijamy: tester bierze tam wszystkie ekrany, a kazda jednostka UI ma juz uwage wyzej.
+  const wymienione = new Set(jednostki.flatMap((iu) => iu.makiety ?? []))
+  const bezJednostki = jednostki.some((iu) => iu.makiety !== null) ? [...ekrany].filter((n) => !wymienione.has(n)) : []
+  if (bezJednostki.length) {
+    w.uwagi.push(`figma_screens: ${bezJednostki.join(', ')} — żadna jednostka nie wymienia tych ekranów w polu Makiety, a tester E2E porównuje z makietą ekrany z pól Makiety jednostek fazy; dopisz je do jednostki, która je buduje, albo usuń z figma_screens`)
   }
   return w
 }

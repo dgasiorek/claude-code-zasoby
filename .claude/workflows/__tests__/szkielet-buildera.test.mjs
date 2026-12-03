@@ -8,6 +8,8 @@
 // kopie reguly rozjezdzaja sie po cichu). Skill wstrzykiwany builderowi jest jego warstwa stala, wiec nie niesie protokolu
 // audytu ani krzyku wersalikami (PA-24, PA-17). Kazde sprawdzenie ma test na podlozonym zlym tekscie.
 // Wszystkie buildery maja szkielet (P12), wiec planner nie dokleja im juz wlasnego bloku wymagan wykonania.
+// Tu sa asercje rdzenia — kontrakt, ktory spelnia builder kazdego stacku (D3, D22). Asercje stacku web (runner testow,
+// skille web) sa w stacks/web/__tests__/role.test.mjs; wariant stacku dostaje wlasne obok swojej nakladki.
 
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -15,25 +17,26 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { AGENCI, agenci } from './agenci-pipeline.mjs'
+import { PROFIL } from '../../scripts/stack/profil.mjs'
+import { AGENCI, agenci, blokPolecen, wersaliki } from './agenci-pipeline.mjs'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const BUILDERY_ZE_SZKIELETEM = ['feature-builder-data', 'feature-builder-ui', 'feature-builder-fullstack', 'feature-builder-ui-figma',
   'feature-builder-fullstack-figma']
-// Skille przepisane wg PA-17 (jedna zasada = jedno zdanie z powodem).
-const SKILLE_BEZ_WERSALIKOW = ['security', 'sentry-integration', 'supabase-dev-guidelines', 'tailwind-react-guidelines', 'ux-ui-guidelines']
+// Skille wspolne przepisane wg PA-17 (jedna zasada = jedno zdanie z powodem).
+const SKILLE_BEZ_WERSALIKOW = ['security', 'sentry-integration', 'supabase-dev-guidelines']
 
 const REGULY_KODU = '.claude/rules/coding-rules.md'
-// `[E2E]`: scenariusze przegladarki i reczne wykonuja tester i operator — builder pisze tylko seed z pola Pliki.
-const WYMAGANE_W_POLECENIACH = [REGULY_KODU, 'tsc --noEmit', 'vitest related --run', 'pytaniem „undefined”',
-  'Scenariusze `[E2E]` i `[Manual]` wykonują tester i operator']
+// `[E2E]`: scenariusze narzedzia jazdy i reczne wykonuja tester i operator — builder pisze tylko seed z pola Pliki.
+// Komenda testow powiazanych w samosprawdzeniu pochodzi z profilu stacku (A0.7 §6 p.2, IU-1.7).
+const WYMAGANE_W_POLECENIACH = [REGULY_KODU, 'samosprawdzenie plików jednostki', 'tsc --noEmit', 'pytaniem „undefined”',
+  'Scenariusze `[E2E]` i `[Manual]` wykonują tester i operator', PROFIL.testy.powiazane]
 // Tokeny regul kodu, ktorych builder nie przepisuje — odwoluje sie do sekcji po nazwie.
 const TOKENY_REGUL_KODU = ['auth.uid()', 'auth.jwt()', 'strictObject', 'search_path', 'AbortSignal', 'eslint-disable', 'toBeDefined',
   'user_metadata', '`any`']
 // Znaczniki protokolu audytu i jego raportu (skill security przed P12).
 const ZNACZNIKI_AUDYTU = ['Executive Summary', 'Risk Matrix', 'Remediation Roadmap', 'Format Raportu', 'Klasyfikacja Findings',
   'skanowy protokol', 'jak atakujacy']
-const WERSALIKI = /(?<![\p{L}_])(?:NIGDY|ZAWSZE|MUSI|MUSISZ|MUST|NEVER|ALWAYS|ALL|WAŻNE|OBOWIĄZKOWE|KRYTYCZNE|TYLKO|NIE)(?![\p{L}_])/gu
 
 const zrodloExecute = readFileSync(join(REPO, '.claude/workflows/dev-docs-execute-wf.js'), 'utf8')
 
@@ -45,15 +48,6 @@ function polaWyniku() {
   assert.notEqual(start, -1, 'nie znaleziono BUILD_RESULT — kotwica testu wymaga aktualizacji')
   const blok = zrodloExecute.slice(start, zrodloExecute.indexOf('\n}', start))
   return [...blok.matchAll(/^ {4}(\w+): \{/gm)].map((m) => m[1] ?? '')
-}
-
-/**
- * @param {string} tekst
- * @returns {string}  tresc bloku `## Polecenia` (do nastepnego naglowka drugiego stopnia)
- */
-function blokPolecen(tekst) {
-  const m = tekst.match(/^## Polecenia\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m)
-  return m?.[1] ?? ''
 }
 
 /**
@@ -81,22 +75,13 @@ function protokolAudytu(tekst) {
   return ZNACZNIKI_AUDYTU.filter((z) => ascii.includes(z))
 }
 
-/**
- * @param {string} tekst  SKILL.md
- * @returns {string[]}  slowa krzyczane wersalikami poza blokami kodu i kodem w linii
- */
-function wersaliki(tekst) {
-  const proza = tekst.replace(/^```[\s\S]*?^```/gm, '').replace(/`[^`\n]*`/g, '')
-  return [...proza.matchAll(WERSALIKI)].map((m) => m[0])
-}
-
 const POLA = ['id', 'status', 'pliki', 'odchylenia']
 const DOBRY = `Wdrazasz jednostke.
 
 ## Polecenia
 
 - Przeczytaj ${REGULY_KODU}.
-- Uruchom \`tsc --noEmit\` i \`vitest related --run\`; kazdy test przejdz pytaniem „undefined”.
+- Uruchom samosprawdzenie plików jednostki: \`tsc --noEmit\` i \`${PROFIL.testy.powiazane}\`; kazdy test przejdz pytaniem „undefined”.
 - Scenariusze \`[E2E]\` i \`[Manual]\` wykonują tester i operator.
 - Zwracasz \`status\`, \`pliki\` i \`odchylenia\`.
 `
@@ -109,10 +94,11 @@ test('brak odczytu regul, samosprawdzenia, pytania i pola wyniku jest zglaszany'
   const tekst = 'Wdrazasz jednostke.\n\n## Polecenia\n\n- Zwracasz `status`.\n\n## Inne\n\nCzytasz coding-rules: .claude/rules/coding-rules.md\n'
   assert.deepEqual(naruszeniaSzkieletu(tekst, POLA), [
     `brak w poleceniach: ${REGULY_KODU}`,
+    'brak w poleceniach: samosprawdzenie plików jednostki',
     'brak w poleceniach: tsc --noEmit',
-    'brak w poleceniach: vitest related --run',
     'brak w poleceniach: pytaniem „undefined”',
     'brak w poleceniach: Scenariusze `[E2E]` i `[Manual]` wykonują tester i operator',
+    `brak w poleceniach: ${PROFIL.testy.powiazane}`,
     'pole wyniku bez polecenia: pliki',
     'pole wyniku bez polecenia: odchylenia',
   ])
@@ -151,6 +137,13 @@ test('planner: pliki innych IU tej fazy w prompcie i serial — builder UI nie w
   assert.match(p, /Jesli IU korzysta z pliku, ktory tworzy inny IU tej fazy \(hook, serwis, schemat, typy\) — strategia serial/)
 })
 
+// Znaleziska 2026-11-02 pkt 33 (dashboard E2, faza 6): builder nie usunal pliku, ktory importowal plik zmieniany przez inna IU,
+// i execute zwrocil partial.
+test('planner: IU usuwajacy plik idzie po IU tej fazy, ktory zmienia jego importera', () => {
+  assert.match(plannerPrompt('docs/active/x', 2),
+    /Jesli IU usuwa plik, ktorego importera zmienia albo usuwa inny IU tej fazy — strategia serial i IU usuwajacy plik\s+po IU, ktory zmienia importera/)
+})
+
 test('planner: kontekst designerski dla UI i fullstack, warianty -figma przy makietach', () => {
   const p = plannerPrompt('docs/active/x', 2)
   // P21 B2: blok liczy skrypt z pola Makiety jednostki (naglowek „Mandatory designerski kontekst” sprawdza makiety.test.mjs)
@@ -162,7 +155,7 @@ test('planner: kontekst designerski dla UI i fullstack, warianty -figma przy mak
 })
 
 test('pola BUILD_RESULT czytane z workflowu', () => {
-  assert.deepEqual(polaWyniku(), ['id', 'status', 'pliki', 'odchylenia', 'nastepneKroki', 'pytanie'])
+  assert.deepEqual(polaWyniku(), ['id', 'status', 'pliki', 'odchylenia', 'nastepneKroki', 'pytanie', 'decyzje'])
 })
 
 for (const builder of BUILDERY_ZE_SZKIELETEM) {
@@ -171,6 +164,21 @@ for (const builder of BUILDERY_ZE_SZKIELETEM) {
     assert.deepEqual(naruszeniaSzkieletu(tekst, polaWyniku()), [])
   })
 }
+
+// Znaleziska 2026-11-02 pkt 26 (dashboard, plan E2: 29 IU dla buildera danych przy backendzie w Pythonie): skill Supabase laduje
+// sie z frontmattera w kazdym projekcie, a polecenia roli mowia o `supabase migration new`. Builder z tym skillem ma zdanie,
+// co robi w projekcie bez Supabase, i stoi ono przed pierwsza komenda supabase w poleceniach.
+test('builder ze skillem supabase-dev-guidelines: zdanie o projekcie bez Supabase przed pierwsza komenda supabase', () => {
+  const zeSkillem = [...agenci(REPO)].filter(([n, fm]) => n.startsWith('feature-builder-') && (fm.get('skills') ?? '').includes('supabase-dev-guidelines')).map(([n]) => n)
+  assert.deepEqual(zeSkillem.sort(), ['feature-builder-data', 'feature-builder-fullstack', 'feature-builder-fullstack-figma'])
+  for (const builder of zeSkillem) {
+    const blok = blokPolecen(readFileSync(join(REPO, AGENCI, `${builder}.md`), 'utf8'))
+    const zdanie = blok.split('\n').find((l) => l.startsWith('- Gdy projekt nie używa Supabase')) ?? ''
+    assert.match(zdanie, /pomijasz komendy i wzorce Supabase ze skilla supabase-dev-guidelines i z poleceń niżej/, builder)
+    assert.match(zdanie, /migracje i dostęp do danych robisz narzędziami projektu z planu i `CLAUDE\.md`/, builder)
+    assert.ok(blok.indexOf(zdanie) < blok.indexOf('`supabase migration new'), `${builder}: zdanie po komendzie supabase`)
+  }
+})
 
 const skilleBuilderow = [...new Set([...agenci(REPO)].filter(([n]) => n.startsWith('feature-builder-'))
   .flatMap(([, fm]) => (fm.get('skills') ?? '').replace(/[[\]]/g, '').split(',').map((s) => s.trim()))

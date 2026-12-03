@@ -4,6 +4,7 @@
 import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
+import { plikKluczy, skanujTranskrypty, zapiszTrafienia } from './klucze.mjs'
 import { rekordyRunu } from './skan.mjs'
 import { epizodySesji, rekordSkilla, scalEpizody } from './skill.mjs'
 import { analizujTranskrypt } from './transkrypt.mjs'
@@ -31,6 +32,7 @@ const SCRATCHPAD = /\/tmp\/claude-[^/]+\/.*\/scratchpad(?:\/|$)/
  * @property {number} [znacznikMs] czas poprzedniego skanu (tryb szybki)
  * @property {Set<string>} sesjeWToku sesje z dzialajacym workflowem (run bez harnessu = w toku)
  * @property {Set<string>} pominSesje sesje, ktorych epizodow skilli nie zapisujemy (zywa sesja hooka)
+ * @property {string} [klucze] plik trafien skanu kluczy (domyslnie obok pliku danych)
  */
 
 /** @param {string} sciezka */
@@ -101,6 +103,19 @@ function rekordyZRunu(run, op) {
   ]
 }
 
+/**
+ * @param {import('./zrodla.mjs').Run} run
+ * @param {Record<string, unknown> | undefined} rekordRunu rekord z polami wspolnymi runu (projekt, repo)
+ * @param {OpcjeZbierania} op
+ */
+function zapiszKluczeRunu(run, rekordRunu, op) {
+  zapiszTrafienia(op.klucze ?? plikKluczy(op.plik), skanujTranskrypty(run.katalogRunu), {
+    run: run.run, katalog: run.katalogRunu, terazMs: op.terazMs,
+    projekt: typeof rekordRunu?.projekt === 'string' ? rekordRunu.projekt : null,
+    repo: typeof rekordRunu?.repo === 'string' ? rekordRunu.repo : null,
+  })
+}
+
 /** @param {string} projekty @returns {Array<{ slug: string, sesja: string, plik: string }>} */
 function sesjeGlowne(projekty) {
   if (!existsSync(projekty)) return []
@@ -130,6 +145,25 @@ function kosztySubagentow(katalogSesji) {
 }
 
 /**
+ * Epizody skilli i cwd sesji jednego projektu. Sesje czytane po jednej: z kazdej zostaja epizody (liczniki i usage), nie
+ * wpisy — wszystkie transkrypty projektu naraz przekraczaly sterte Node (3,2 GB sesji glownych jednego projektu, 02.11).
+ * @param {Array<{ sesja: string, plik: string }>} lista
+ * @returns {{ cwd: unknown, epizody: ReturnType<typeof scalEpizody> }}
+ */
+function epizodyProjektu(lista) {
+  /** @type {unknown} */
+  let cwd
+  /** @type {ReturnType<typeof epizodySesji>} */
+  const epizody = []
+  for (const s of lista) {
+    const wpisy = czytajJsonl(s.plik).wpisy
+    cwd ??= wpisy.find((w) => typeof w.cwd === 'string')?.cwd
+    for (const e of epizodySesji(wpisy, s.sesja)) epizody.push(e)
+  }
+  return { cwd, epizody: scalEpizody(epizody) }
+}
+
+/**
  * @param {OpcjeZbierania} op
  * @returns {{ rekordy: Array<Record<string, unknown> & { klucz: string, typ: string }>, sesji: number }}
  */
@@ -138,10 +172,8 @@ function rekordySkilli(op) {
     .filter((s) => !op.szybko || op.znacznikMs === undefined || mtime(s.plik) > op.znacznikMs - ZAPAS_ZNACZNIKA_MS)
   const rekordy = []
   for (const [slug, lista] of Map.groupBy(sesje, (s) => s.slug)) {
-    const wpisy = lista.map((s) => ({ s, wpisy: czytajJsonl(s.plik).wpisy }))
-    const cwd = wpisy.flatMap((x) => x.wpisy).find((w) => typeof w.cwd === 'string')?.cwd
+    const { cwd, epizody } = epizodyProjektu(lista)
     const repo = katalogRepo(typeof cwd === 'string' ? cwd : null)
-    const epizody = scalEpizody(wpisy.flatMap(({ s, wpisy: w }) => epizodySesji(w, s.sesja)))
     /** @type {Map<string, Map<string, number>>} */
     const kosztyPerSesja = new Map()
     for (const e of epizody) {
@@ -171,11 +203,22 @@ export function zbierzWszystko(op) {
     const rekordy = []
     const runy = znajdzRuny(op.projekty).filter((r) => czyCzytacRun(r, op, ostatnie))
     for (const run of runy) {
+      /** @type {Array<Record<string, unknown> & { klucz: string, typ: string }>} */
+      let zRunu = []
       try {
-        rekordy.push(...rekordyZRunu(run, op))
+        zRunu = rekordyZRunu(run, op)
+        rekordy.push(...zRunu)
       } catch (e) {
         bledow++
         zapiszBlad(op.bledy, `run ${run.run}`, e)
+      }
+      // Skan kluczy w transkryptach zakonczonego runu (klucze.mjs) to osobna proba: jego awaria idzie do logu i licznika
+      // bledow, a rekordy runu i hook Stop zostaja nietkniete.
+      try {
+        if (zRunu.length) zapiszKluczeRunu(run, zRunu[0], op)
+      } catch (e) {
+        bledow++
+        zapiszBlad(op.bledy, `klucze ${run.run}`, e)
       }
     }
     let sesji = 0

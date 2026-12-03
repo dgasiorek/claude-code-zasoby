@@ -19,12 +19,17 @@ export const meta = {
 
 // Kopia zasady z dev-autopilot-wf.js (workflowy sa self-contained — przy zmianie synchronizuj recznie; zakres testow
 // `test` + `test:*` bez e2e = finalValidationPrompt, rownosc pilnuje dev-pr.test.mjs).
+// Dopisek, ktorym /dev-smoke zamyka wiersz sekcji „## Decyzje operatora” w known-issues (punkt 40, krok 4). Ten sam napis
+// w skillu /dev-smoke — pilnuje dev-pr.test.mjs.
+const ZNACZNIK_ROZSTRZYGNIETEJ = '→ ROZSTRZYGNIĘTA'
+
 const BLOK_KOMEND_PROJEKTU = `
 === KOMENDY WALIDACYJNE (czytaj z projektu, nie zgaduj) ===
 Komendy typecheck / test / build bierz z pola "scripts" w package.json TEGO repo. Nie zakladaj \`npm\`:
 sprawdz, ktory menedzer jest uzywany (bun.lockb -> bun, pnpm-lock.yaml -> pnpm, yarn.lock -> yarn,
 package-lock.json -> npm) i uzyj jego skladni. Gdy skryptu nie ma — napisz to wprost w wyniku zamiast
 uruchamiac wymyslona komende. Monorepo: komendy odpalaj w tym samym miejscu, w ktorym robi to CI.
+Krok build tego stacku: .claude/stack/walidacja.md, sekcja „Runner testów i build”.
 Testy = skrypt \`test\` ORAZ kazdy skrypt \`test:*\` bez \`e2e\` w nazwie (np. \`test:scripts\`, runnery shell) — vibersi: dwa
 testy spoza \`test\` padly po zmianie, ktorej walidacja ich nie uruchomila.
 === KONIEC BLOKU KOMEND ===`
@@ -107,7 +112,8 @@ const PRZYGOTOWANIE = {
     powod: { type: ['string', 'null'], description: 'przy STOP i KONFLIKT: co dokladnie sie stalo' },
     galaz: { type: 'string', description: 'git branch --show-current po przygotowaniu' },
     konflikty: { type: 'array', items: { type: 'string' }, description: 'pliki z konfliktem (git diff --name-only --diff-filter=U)' },
-    rebase: { type: 'string', enum: ['wykonany', 'juz-wykonany', 'nie-dotyczy'] },
+    konfliktyZTur: { type: 'array', items: { type: 'string' }, description: 'przy KONFLIKT w czesci N > 1: "<plik> <- <sha> <temat>" dla commitow tur PR czesci N-1, ktore zmienily plik z konfliktem' },
+    rebase:{ type: 'string', enum: ['wykonany', 'juz-wykonany', 'nie-dotyczy'] },
     walidacja: { type: 'string', enum: ['PASS', 'FAIL', 'BRAK-KOMEND', 'nie-dotyczy'] },
     walidacjaDetal: { type: 'string' },
     push: { type: 'boolean' },
@@ -149,8 +155,10 @@ const ROZMIAR_CZESCI = {
   additionalProperties: false,
   properties: {
     wynik: { type: 'string', description: 'ostatnia linia stdout rozmiar.mjs 1:1 (JSON w jednej linii)' },
+    niewypchnieteGlowna: { type: ['integer', 'null'], description: 'liczba commitow glownej w PR, ktorych nie ma na origin (null = nie dalo sie policzyc)' },
+    kontraktBota: { type: 'string', description: 'stdout kontrakt-bota.mjs 1:1 (JSON w jednej linii)' },
   },
-  required: ['wynik'],
+  required: ['wynik', 'niewypchnieteGlowna', 'kontraktBota'],
 }
 
 const KLASY = ['napraw', 'napraw-szerzej', 'odrzuc', 'do-operatora']
@@ -222,10 +230,14 @@ const ZEBRANE = {
           os: { type: 'string', enum: OSIE_UWAG, description: 'ktory reviewer pipeline\'u powinien byl to zlapac; domyslnie os klasy ze slownika' },
           waga: { type: 'string', enum: WAGI_UWAG, description: 'skutek, gdy defekt zostaje (nie koszt naprawy): P1 bezpieczenstwo/utrata danych/awaria, P2 defekt zachowania, P3 drobny bez skutku dla uzytkownika i danych, 0 nie-defekt' },
           naszaOdpowiedz: { type: 'boolean', description: 'czy w watku jest komentarz autora innego niz bot (nasza odpowiedz) po pierwszym komentarzu bota' },
+          nowyZarzut: { type: 'boolean', description: 'true tylko dla watku rozstrzygnietego albo czekajacego na bota, w ktorym bot po naszej odpowiedzi zglosil nowy zarzut' },
+          commitRecenzji: { type: ['string', 'null'], description: 'pozycja "(recenzja ogolna)": commit_id recenzji bota, z ktorej pochodzi (pelny SHA); watek: null' },
+          decyzjaKomentarzem: { type: 'boolean', description: 'pozycja "(recenzja ogolna)": true, gdy na PR jest komentarz ze znacznikiem <!-- dev-pr:{"decyzja":...,"ogolna":true} --> o tej uwadze' },
         },
         required: ['id', 'plik', 'url', 'streszczenie', 'klasa', 'uzasadnienie', 'wplywNaProjekt', 'klasaBledu', 'os', 'waga', 'naszaOdpowiedz'],
       },
     },
+    stanPr: { type: 'string', description: 'stdout stan-pr.mjs 1:1 (JSON w jednej linii)' },
     prNumer: { type: ['integer', 'null'], description: 'numer pull requesta z gh pr view' },
     headRefOid: { type: ['string', 'null'], description: 'SHA czubka galezi z gh pr view — z niego JS liczy token tury' },
     mergeable: { type: ['string', 'null'] },
@@ -234,9 +246,19 @@ const ZEBRANE = {
     ciDetal: { type: 'string' },
     plikiPr: { type: ['integer', 'null'], description: 'liczba zmienionych plikow PR (gh pr view --json changedFiles) — mianownik miary jakosci' },
     recenzjaAktualna: { type: 'boolean', description: 'czy pobrana recenzja dotyczy biezacego headRefOid' },
+    potwierdzone: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { id: { type: 'string' }, plik: { type: 'string' } },
+        required: ['id', 'plik'],
+      },
+      description: 'nierozwiazane watki naprawione w poprzedniej turze, w ktorych ostatni komentarz bota potwierdza poprawke bez nowego zarzutu — NIE ma ich w watki[]',
+    },
     uwagi: { type: ['string', 'null'], description: 'cokolwiek, co operator powinien wiedziec o samym zbieraniu (np. ucieta lista watkow)' },
   },
-  required: ['watki', 'headRefOid', 'mergeable', 'mergeStateStatus', 'ciZielone', 'ciDetal', 'recenzjaAktualna', 'plikiPr'],
+  required: ['watki', 'stanPr', 'headRefOid', 'mergeable', 'mergeStateStatus', 'ciZielone', 'ciDetal', 'recenzjaAktualna', 'plikiPr', 'potwierdzone'],
 }
 
 const NAPRAWA = {
@@ -247,7 +269,7 @@ const NAPRAWA = {
     odrzucone: { type: 'array', items: { type: 'string' }, description: 'id watkow, na ktore odpowiedzielismy odmowa z cytatem' },
     nieruszone: { type: 'array', items: { type: 'string' }, description: 'id watkow z wyboru, ktorych NIE udalo sie zamknac' },
     walidacja: { type: 'string', enum: ['PASS', 'FAIL', 'BRAK-KOMEND'], description: 'BRAK-KOMEND = package.json nie ma odpowiednich skryptow' },
-    walidacjaDetal: { type: 'string', description: 'ktore komendy uruchomiono i z jakim wynikiem' },
+    walidacjaDetal: { type: 'string', description: 'po polsku (czyta operator): ktore komendy uruchomiono i z jakim wynikiem' },
     odpowiedziWyslane: { type: 'integer', description: 'ile watkow dostalo odpowiedz' },
     commit: { type: ['string', 'null'], description: 'krotki hash commita poprawek albo null' },
     push: { type: 'boolean' },
@@ -264,10 +286,11 @@ const MERGE_STAN = {
     mergeStateStatus: { type: ['string', 'null'] },
     ciZielone: { type: 'boolean', description: 'wszystkie wymagane checki CI zakonczone sukcesem' },
     ciDetal: { type: 'string', description: 'lista checkow z ich stanem (albo "brak CI")' },
-    watkiNapraw: { type: 'integer', description: 'nierozwiazane watki sklasyfikowane jako napraw/napraw-szerzej' },
-    watkiDoOperatora: { type: 'integer' },
+    ciBrak: { type: 'boolean', description: 'true, gdy statusCheckRollup jest pusty: PR nie ma zadnego checka' },
+    ciTylkoBot: { type: 'boolean', description: 'true, gdy jedynym checkiem PR jest check bota recenzji (CodeRabbit): na GitHubie nie ma testow' },
+    stanPr: { type: 'string', description: 'stdout stan-pr.mjs 1:1 (JSON w jednej linii)' },
   },
-  required: ['mergeable', 'mergeStateStatus', 'ciZielone', 'ciDetal', 'watkiNapraw', 'watkiDoOperatora'],
+  required: ['mergeable', 'mergeStateStatus', 'ciZielone', 'ciDetal', 'ciBrak', 'stanPr'],
 }
 
 const MERGE_WYNIK = {
@@ -280,21 +303,46 @@ const MERGE_WYNIK = {
   required: ['zmergowany', 'detal'],
 }
 
+const STAN_PR_ODCZYT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { stanPr: { type: 'string', description: 'stdout stan-pr.mjs 1:1 (JSON w jednej linii)' } },
+  required: ['stanPr'],
+}
+
+const ZAPIS_DECYZJI = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    zapisane: { type: 'array', items: { type: 'string' }, description: 'id watkow z zapisana odpowiedzia' },
+    bledy: { type: 'array', items: { type: 'string' }, description: '"<id>: <tresc bledu>"' },
+  },
+  required: ['zapisane', 'bledy'],
+}
+
 const UZGODNIENIE = {
   type: 'object',
   additionalProperties: false,
   properties: {
     glowna: { type: 'string', description: 'domyslna galaz repo' },
-    naGlownej: { type: 'boolean', description: 'biezaca galaz = glowna, drzewo czyste poza CLAUDE.md, pull --ff-only bez bledu' },
+    naGlownej: { type: 'boolean', description: 'biezaca galaz = glowna, pull --ff-only bez bledu' },
     plikDecyzji: { type: ['string', 'null'], description: 'docs/decisions/<data>-<zadanie>.md na glownej; null = brak' },
+    prZmergowany: { type: ['boolean', 'null'], description: 'tylko przy plikDecyzji null: czy PR galezi feature/<zadanie> (albo jej czesci -czN) jest zmergowany; null = nie sprawdzono (bez gh)' },
     poleClaudeMd: { type: ['string', 'null'], description: 'wartosc claude_md z frontmattera przed zmiana' },
     fakty: { type: 'array', items: { type: 'string' }, description: "punkty sekcji Do CLAUDE.md po merge'u (bez \"brak\")" },
     znPrzed: { type: ['integer', 'null'], description: 'git show HEAD:CLAUDE.md | wc -m' },
     znPo: { type: ['integer', 'null'], description: 'wc -m < CLAUDE.md po zmianie' },
     zmiany: { type: 'string', description: 'co dopisano, poprawiono, usunieto w CLAUDE.md' },
+    rozjazdy: { type: 'array', items: { type: 'string' }, description: 'fakty z pliku decyzji sprzeczne z kodem: "<fakt> — <plik:linia>"; niewprowadzone' },
     uwagi: { type: ['string', 'null'] },
   },
   required: ['glowna', 'naGlownej', 'plikDecyzji', 'poleClaudeMd', 'fakty', 'znPrzed', 'znPo', 'zmiany'],
+}
+
+const STANY_CI_GLOWNEJ = ['success', 'failure', 'cancelled', 'w-toku', 'brak-ci', 'nie-dotyczy', 'brak-remote']
+const POLE_CI_GLOWNEJ = {
+  type: 'string', enum: STANY_CI_GLOWNEJ,
+  description: 'wynik kroku CI GLOWNEJ: CI czubka galezi glownej przed pushem (po merge\'u — przebieg i deploy commitu merge\'a)',
 }
 
 const UZGODNIENIE_COMMIT = {
@@ -303,10 +351,11 @@ const UZGODNIENIE_COMMIT = {
   properties: {
     pole: { type: ['string', 'null'], description: 'wartosc claude_md w HEAD po commicie' },
     commit: { type: ['string', 'null'] },
+    ciGlownej: POLE_CI_GLOWNEJ,
     push: { type: 'boolean' },
     pushDetal: { type: 'string' },
   },
-  required: ['pole', 'commit', 'push', 'pushDetal'],
+  required: ['pole', 'commit', 'ciGlownej', 'push', 'pushDetal'],
 }
 
 // Pola wiedzy zapisanego solution (PLAN-POPRAWY P10) — kopia z dev-compound-wf.js, nazwy jak we frontmatterze.
@@ -319,8 +368,9 @@ const WPIS_WIEDZY = {
     regula: { type: 'string', description: 'pole regula z frontmattera' },
     szczebel: { type: 'string', enum: ['regula', 'kod', 'lint'] },
     szczebelPowod: { type: 'string', description: 'pole szczebel_powod z frontmattera' },
+    mechanizm: { type: ['string', 'null'], description: 'plik:linia na biezacym drzewie, gdy mechanizm z pola regula juz stoi w kodzie (sprawdzone grepem); inaczej null. Nie jest polem frontmattera' },
   },
-  required: ['plik', 'klasa', 'regula', 'szczebel', 'szczebelPowod'],
+  required: ['plik', 'klasa', 'regula', 'szczebel', 'szczebelPowod', 'mechanizm'],
 }
 
 const COMPOUND_PR = {
@@ -342,34 +392,81 @@ const COMPOUND_PR = {
         properties: {
           agent: { type: 'string', description: 'nazwa pliku agenta, np. security-sentinel' },
           klasa: { type: 'string', description: 'klasa uwagi, ktora bot znalazl po naszym review' },
-          regula: { type: 'string', description: 'proponowany zapis do dopisania temu agentowi' },
+          regula: { type: 'string', description: 'proponowany zapis do dopisania temu agentowi w repo szablonu, bez nazw plikow i pojec tego projektu' },
           podstawa: { type: 'string', description: 'w ktorych pull requestach ta klasa wystapila' },
         },
         required: ['agent', 'klasa', 'regula', 'podstawa'],
       },
-      description: 'TYLKO propozycje — wdrozenie jest decyzja operatora, ten workflow NIE edytuje plikow agentow',
+      description: 'TYLKO reguly ogolne (dotycza kazdego projektu) jako propozycje do repo szablonu; klasa projektowa zostaje we wpisie z paths. Ten workflow NIE edytuje plikow agentow: sync szablonu je nadpisuje',
     },
     plikPropozycji: { type: ['string', 'null'], description: 'docs/reviews/propozycje-do-reviewerow.md, gdy dopisano sekcje' },
     odlozoneZapisane: { type: 'integer', description: 'ile watkow odlozonych dopisano do known-issues.md zadania (E5-5)' },
     commit: { type: ['string', 'null'] },
+    ciGlownej: POLE_CI_GLOWNEJ,
     push: { type: 'boolean' },
     pushDetal: { type: 'string' },
   },
-  required: ['wpisy', 'odmowy', 'indeks', 'propozycjeDoReviewerow', 'plikPropozycji', 'commit', 'push', 'pushDetal'],
+  required: ['wpisy', 'odmowy', 'indeks', 'propozycjeDoReviewerow', 'plikPropozycji', 'commit', 'ciGlownej', 'push', 'pushDetal'],
 }
 
 // Push commita artefaktow po etapach claude-md i compound — jedno brzmienie. P20 A4 (vibersi PR #3 i #4): compound
 // commitowal na lokalnym main po \`gh pr merge --delete-branch\` i nie pushowal; nastepny PR wiozl ten commit, a po squashu
 // lokalny main rozjezdzal sie z origin i \`git pull --ff-only\` kroku claude-md dawal STOP.
-const KROK_PUSH = `PUSH: \`git remote\` pusty = push false, pushDetal "brak remote". Inaczej \`git push\`; blad = push false i tresc bledu
+const KROK_PUSH = `PUSH: \`git remote\` pusty = push false, pushDetal "brak remote". ciGlownej "w-toku" = push false, pushDetal "CI commitu
+   <SHA> w toku po ~36 min — push wstrzymany, zeby nie anulowac deployu". Inaczej \`git push origin "$(git branch --show-current)"\`; blad = push false i tresc bledu
    w pushDetal — bez --force i bez innej galezi. Udany push = pushDetal "OK".`
+
+// Push na glowna zaraz po merge'u uruchamia CI od nowa, a CI z `concurrency: cancel-in-progress` anuluje wtedy przebieg (i deploy)
+// commitu merge'a: dashboard PR #104 (commit compoundu) i PR #107 (commit CLAUDE.md), 02.11. Raport podawal „deploy ruszyl”
+// bez sprawdzenia. Etapy po merge'u czekaja wiec na CI czubka glownej i oddaja jego wynik do raportu (POLE_CI_GLOWNEJ).
+const KROK_CI_GLOWNEJ = `CI GLOWNEJ (przed pushem, takze bez commita do wypchniecia): \`git remote\` pusty = ciGlownej "brak-remote".
+   glowna = \`gh repo view --json defaultBranchRef -q .defaultBranchRef.name\`; \`git branch --show-current\` inna = ciGlownej "nie-dotyczy".
+   Inaczej \`git fetch origin\`, SHA = \`git rev-parse origin/<glowna>\`, przebiegi = \`gh run list --branch <glowna> --commit <SHA>
+   --json databaseId,status,conclusion\`. Pusta lista = \`sleep 30\` i ponownie, najwyzej 4 razy; dalej pusta = "brak-ci". Przebieg ze
+   statusem innym niz completed = \`timeout 540 gh run watch <databaseId> --interval 30 > /dev/null\`, najwyzej 4 razy; dalej w toku =
+   "w-toku". Wszystkie zakonczone = ciGlownej z conclusion; kilka przebiegow — failure albo cancelled wygrywa nad success.`
+
+/** @param {string} nazwaEtapu @param {string | undefined} ci */
+function logCiGlownej(nazwaEtapu, ci) {
+  if (ci === 'failure' || ci === 'cancelled') {
+    log(`/dev-pr ${nazwaEtapu}: UWAGA — CI czubka glownej: ${ci}; deploy commitu merge'a NIE jest potwierdzony — sprawdz przebieg na glownej`)
+  } else if (ci === 'w-toku') {
+    log(`/dev-pr ${nazwaEtapu}: UWAGA — CI czubka glownej nadal w toku; commit niewypchniety, zeby nie anulowac deployu — wypchnij po przebiegu`)
+  } else if (ci) {
+    log(`/dev-pr ${nazwaEtapu}: CI czubka glownej: ${ci}`)
+  }
+}
 
 // Szczebel kod/lint = lekcje, ktore pewniej wymusi mechanizm niz tekst (INSPIRACJE A2): operator decyduje o bramce, a do jej
 // wdrozenia (pole `bramka`) lekcja idzie do indeksu i wycinka jak regula. Kopia z dev-compound-wf.js (workflowy sa self-contained; rownosc pilnuje compound-wiedza.test.mjs).
+// Punkt 43 (piszemy_wirale PR #9, 09.11): raport pokazal jako „do decyzji operatora” unie typow i funkcje, ktore poprawki tur
+// juz wprowadzily — compound pisze regule z poprawki, wiec przy szczeblu kod mechanizm zwykle stoi w kodzie. Agent podaje jego
+// miejsce (plik:linia, nie commit: po squashu commitow tur nie ma w historii glownej), a JS dzieli wpisy na propozycje i wdrozone.
+// Pola `bramka` w solution to nie ustawia: lekcja zostaje w indeksie i wycinku jak regula. Kopia z dev-compound-wf.js (rownosc: compound-wiedza.test.mjs).
+const MECHANIZM_W_KODZIE = `MECHANIZM JUZ W KODZIE (pole mechanizm wpisu; tylko szczebel kod albo lint, przy szczeblu regula null):
+   poprawka czesto sama wprowadza mechanizm z pola regula (typ, unia, jedno miejsce w architekturze, regula lint). Znajdz go
+   na biezacym drzewie: \`git grep -n "<nazwa typu, funkcji albo reguly>"\`, potem przeczytaj trafiona linie. Mechanizm tam stoi =>
+   mechanizm = "<sciezka od korzenia repo>:<numer linii>", sama sciezka i numer, bez opisu. Grep bez trafien, trafienie tylko
+   w komentarzu, tescie albo docs/, albo mechanizm dopiero do napisania => mechanizm null. Nie podawaj commita: po squashu
+   z --delete-branch commitow galezi nie ma w historii glownej. Wpis z mechanizmem raport pokazuje jako wdrozony, bez pytania
+   do operatora — bez sprawdzenia grepem zostaw null.`
+// Wartosc o innym ksztalcie niz plik:linia (opis, sam hash, sciezka bezwzgledna) = brak mechanizmu: wpis idzie do operatora.
+function miejsceMechanizmu(w) {
+  const m = typeof w.mechanizm === 'string' ? w.mechanizm.trim() : ''
+  if (!/^[^\s:/][^\s:]*:[1-9]\d*$/.test(m)) return null
+  // Weryfikacja partii, punkt 55 (43): dokument albo test to nie mechanizm w kodzie — wpis idzie do operatora (strona bezpieczna).
+  const sciezka = m.slice(0, m.lastIndexOf(':'))
+  return sciezka.startsWith('docs/') || sciezka.includes('__tests__/') || /\.(test|spec)\./.test(sciezka) ? null : m
+}
 function propozycjeBramek(wpisy) {
   return wpisy
-    .filter((w) => w.szczebel === 'kod' || w.szczebel === 'lint')
+    .filter((w) => (w.szczebel === 'kod' || w.szczebel === 'lint') && !miejsceMechanizmu(w))
     .map((w) => ({ szczebel: w.szczebel, klasa: w.klasa, propozycja: w.regula, powod: w.szczebelPowod, solution: w.plik }))
+}
+function bramkiWdrozone(wpisy) {
+  return wpisy
+    .filter((w) => (w.szczebel === 'kod' || w.szczebel === 'lint') && miejsceMechanizmu(w))
+    .map((w) => ({ szczebel: w.szczebel, klasa: w.klasa, regula: w.regula, mechanizm: miejsceMechanizmu(w), solution: w.plik }))
 }
 
 // Pelny indeks wiedzy (P10, 6a pkt 60 g3a): bramka indeksu idzie do operatora zdaniem w raporcie. Kopia z dev-autopilot-wf.js
@@ -417,8 +514,56 @@ function warunkiMerge(stan) {
     { nazwa: 'mergeStateStatus = CLEAN', ok: stan.mergeStateStatus === 'CLEAN', jest: String(stan.mergeStateStatus), watki: false },
     { nazwa: 'zero nierozwiazanych watkow klasy napraw', ok: stan.watkiNapraw === 0, jest: `${stan.watkiNapraw}`, watki: true },
     { nazwa: 'zero watkow do-operatora', ok: stan.watkiDoOperatora === 0, jest: `${stan.watkiDoOperatora}`, watki: true },
-    { nazwa: 'CI zielone', ok: stan.ciZielone === true, jest: stan.ciDetal, watki: false },
+    // Punkt 66 (vibersi PR #24): sam check bota spelnial „CI zielone”, a sesja pisala operatorowi o zielonych testach na GitHubie.
+    { nazwa: 'CI zielone', ok: stan.ciZielone === true, jest: stan.ciTylkoBot === true ? `${stan.ciDetal} — na GitHubie tylko check bota, bez testow` : stan.ciDetal, watki: false },
+    // Bez tego warunku poprawka ostatniej tury przechodzila bez recenzji (piszemy_wirale PR #7: NEUTRAL „Review rate limited” jako zielony).
+    // Projekt bez bota recenzji (punkt 39, decyzja operatora: CodeRabbit opcjonalny) nie ma recenzji czubka. Zostaje wtedy jeden
+    // sygnal spoza naszego pipeline'u, CI: PR bez zadnego checka nie dostaje MERGUJ, dopoki operator nie zdecyduje o merge'u sam.
+    stan.bezBota === true
+      ? { nazwa: 'CI istnieje albo zgoda operatora (tryb bez bota)', ok: stan.ciBrak === false || stan.zgodaBezCi === true, jest: stan.ciBrak === false ? 'PR ma checki CI' : stan.zgodaBezCi === true ? 'brak CI, zgoda operatora' : 'brak CI i brak bota — merge wymaga decyzji operatora', watki: false }
+      : { nazwa: 'recenzja bota dla czubka', ok: stan.recenzjaCzubka?.ok !== false, jest: stan.recenzjaCzubka?.powod ?? 'nie sprawdzono', watki: false },
+    { nazwa: 'krotkie review duzej ostatniej tury', ok: stan.krotkieReview?.wymagane !== true, jest: stan.krotkieReview?.powod ?? 'nie dotyczy', watki: false },
+    // Punkt 64 (vibersi PR #24): poprawka czeka na ocene bota do 10 min po recenzji czubka (decyzja operatora); potem adnotacja.
+    { nazwa: 'poprawki czekajace na odpowiedz bota', ok: stan.czekanieNaBota?.czekaj !== true, jest: stan.czekanieNaBota?.powod ?? 'nie dotyczy', watki: true },
   ]
+}
+
+// Wynik stan-pr.mjs (ostatnia linia stdout agenta) albo null, gdy nieczytelny.
+function odczytStanuPr(stdout) {
+  try {
+    const stan = JSON.parse(String(stdout || '').trim().split('\n').pop() || 'null')
+    return stan && Number.isInteger(stan.pr) && Array.isArray(stan.watki) ? stan : null
+  } catch {
+    return null
+  }
+}
+
+// Decyzje i poprawki czekajace na bota nie sa kolejna tura ani pytaniem do operatora (aa-exam PR #48, #51). Nowy zarzut bota wraca.
+function watkiPoStanie(watki, stan) {
+  const poza = new Map((stan?.watki || []).filter((w) => w.stan !== 'otwarty').map((w) => [w.id, w]))
+  const zostaja = []
+  const rozstrzygniete = []
+  const czekajaNaBota = []
+  for (const w of watki) {
+    const zapis = poza.get(w.id)
+    if (!zapis || w.nowyZarzut === true) zostaja.push(w)
+    else (zapis.stan === 'rozstrzygniety' ? rozstrzygniete : czekajaNaBota).push({ id: w.id, plik: w.plik, decyzja: zapis.decyzja })
+  }
+  return { zostaja, rozstrzygniete, czekajaNaBota }
+}
+
+// Licznik tur skilla ginie z sesja (aa-exam PR #51): rzadzi wieksza z wartosci, a tura nie moze sie cofnac ponizej commitow PR.
+// Numer tury liczymy z commitow `fix(pr): tura N`: tura z samymi odpowiedziami (bez commita) nie zuzywa sufitu (punkt 65,
+// vibersi PR #24: tura 2 odpisala w jednym watku, a po turze 3 nie bylo juz zapasu). Bez czytelnego stanu — numer ze skilla.
+function turaZeStanu(tura, stan) {
+  return stan ? stan.tury + 1 : tura
+}
+
+// Duza albo ryzykowna ostatnia tura nie miala naszego review (aa-exam PR #51: +814 linii, cicha utrata odpowiedzi).
+function krotkieReviewTury(stan, wykonane) {
+  const t = stan?.ostatniaTura
+  if (!t || !t.wymagaReview || wykonane === true) return { wymagane: false }
+  return { wymagane: true, commit: t.sha, plikiKodu: t.plikiKodu, powod: `tura ${t.sha.slice(0, 8)}: +${t.dodane} linii kodu${t.ryzykowne.length ? `, pliki wrazliwe: ${t.ryzykowne.join(', ')}` : ''} — krotkie review przed bramka` }
 }
 
 // Bramka zwracala liste faktow bez werdyktu i zaden epizod nie doszedl do merge'a (ETAP1B §4). Werdykt rozroznia warunek
@@ -440,6 +585,7 @@ function rekomendacja(stan, turyWykonane) {
   }
   const blokady = warunkiMerge(stan).filter((w) => !w.ok && !w.watki)
   if (blokady.length) return `NIE MERGUJ — ${blokady.map((w) => `${w.nazwa} (jest: ${w.jest})`).join('; ')}`
+  if (stan.czekanieNaBota?.czekaj === true) return `CZEKAJ NA BOTA — ${stan.czekanieNaBota.powod}; po ${stan.czekanieNaBota.resztaMin} min etap merge jeszcze raz`
   return 'MERGUJ'
 }
 
@@ -515,7 +661,7 @@ const PROG_CZESCI = 150
 // E5-6 (vibersi etap 5, cz. 3): liczba w tabeli czesci pochodzi z archiwizacji, a commity smoke'u po archiwum dochodza do
 // ostatniej czesci (122 -> 152) — bot pominal recenzje i poprawka bezpieczenstwa nie weszla na main. Start przelicza czubek
 // czesci skryptem (filtry .coderabbit.yaml); wynik >= progu zatrzymuje start przed pushem.
-function rozmiarCzesci(stdout, cz) {
+function rozmiarCzesci(stdout, cz, bezBota = false) {
   const kto = cz.czesc ? `część ${cz.czesc}` : 'PR'
   let r
   try {
@@ -528,6 +674,8 @@ function rozmiarCzesci(stdout, cz) {
     return { pliki: null, blad: `pomiar rozmiaru ${cz.czesc ? `części ${cz.czesc}` : 'PR'} nieczytelny (rozmiar.mjs: ${przyczyna}) — sprawdź gałąź feature/<zadanie>${cz.czesc ? ' i commit cięcia z tabeli „Części PR”' : ''}` }
   }
   if (r.doRecenzji < PROG_CZESCI) return { pliki: r.doRecenzji, blad: null }
+  // Prog to limit recenzji bota. Bez bota (punkt 39) nikt nie pominie recenzji z powodu rozmiaru, wiec start idzie dalej z uwaga.
+  if (bezBota) return { pliki: r.doRecenzji, blad: null, uwaga: `${kto} ma ${r.doRecenzji} plików (próg recenzji bota ${PROG_CZESCI} nie obowiązuje w trybie bez bota)` }
   // Jedyna droga wykonalna w pipeline: cięcie na commicie archiwizacji (commity po nim = smoke) — nowa ostatnia część.
   const tabela = cz.czesc
     ? `wiersz części ${cz.czesc} kończy się na nim, nowy wiersz ${cz.czesc + 1} od niego do czubka gałęzi`
@@ -536,8 +684,48 @@ function rozmiarCzesci(stdout, cz) {
     pliki: r.doRecenzji,
     blad: `${kto} ma ${r.doRecenzji} plików do recenzji (${cz.pliki == null ? '' : `tabela przy archiwizacji: ${cz.pliki}, `}limit bota ${PROG_CZESCI}) — bot pominie recenzję. `
       + `Dodatkowa część z cięciem na commicie archiwizacji (pole archiwum z po-archiwum.mjs): ${tabela} w tabeli „## Części PR” podsumowania `
-      + `(liczby plików z rozmiar.mjs --baza/--czubek), commit tabeli na feature/<zadanie>, potem /dev-pr --czesc ${cz.czesc || 1}`,
+      + `(liczby plików z rozmiar.mjs --baza/--czubek), commit tabeli na feature/<zadanie>, potem /dev-pr 3 --bez-merge --czesc ${cz.czesc || 1}`,
   }
+}
+
+// Start przed liczeniem rozmiaru. Niewypchniety main pokazywal „500 plikow, podziel PR”, choc przyczyna byla inna (piszemy_wirale,
+// 02.11), a brak albo stary config bota dawal ture szumu przed pierwszym realnym bledem (piszemy_wirale PR #7, aa-exam PR #50).
+function odczytKontraktu(stdout) {
+  try {
+    return JSON.parse(String(stdout || '').trim().split('\n').pop() || 'null')
+  } catch {
+    return null
+  }
+}
+
+function bramkaStartu(pomiar, opcje) {
+  const kontrakt = odczytKontraktu(pomiar.kontraktBota)
+  const ostrzezenia = kontrakt?.ostrzezenia || []
+  if (Number.isInteger(pomiar.niewypchnieteGlowna) && pomiar.niewypchnieteGlowna > 0 && !opcje.zGlowna) {
+    return {
+      ostrzezenia, pola: { niewypchnieteGlowna: pomiar.niewypchnieteGlowna },
+      powod: `gałąź główna ma ${pomiar.niewypchnieteGlowna} commitów bez origin, które pojadą w tym PR i zawyżą jego rozmiar`,
+      naprawa: "Wypchnij główną (push może oznaczać deploy, więc to decyzja operatora) albo potwierdź, że jadą w tym PR: etap start z zGlowna: true.",
+    }
+  }
+  // Weryfikacja partii, punkt 55 (stara dziura): nieczytelny wynik kontrakt-bota.mjs (pusty tekst, blad, JSON bez odstepstwa)
+  // dawal powod: null — start szedl bez sprawdzenia configu, jak przy nieczytelnym rozmiar.mjs nie idzie. Teraz STOP z ta sama
+  // droga decyzji co przy odstepstwach (pole konfigBota: /coderabbit-setup, bezKonfigu albo bezBota).
+  if (!Array.isArray(kontrakt?.odstepstwa) && !opcje.bezKonfigu && !opcje.bezBota) {
+    const powod = `nie udało się sprawdzić configu bota (kontrakt-bota.mjs: ${String(pomiar.kontraktBota ?? '').trim().slice(0, 200) || 'pusty wynik'})`
+    return {
+      ostrzezenia, pola: { konfigBota: { plik: null, odstepstwa: [powod], ostrzezenia: [] } }, powod,
+      naprawa: 'Uruchom `node .claude/scripts/pr/kontrakt-bota.mjs` i usuń przyczynę błędu, albo decyzja operatora: etap start z bezKonfigu: true albo z bezBota: true.',
+    }
+  }
+  if (kontrakt?.odstepstwa?.length && !opcje.bezKonfigu && !opcje.bezBota) {
+    return {
+      ostrzezenia, pola: { konfigBota: kontrakt },
+      powod: `config bota niezgodny z kontraktem pipeline'u: ${kontrakt.odstepstwa.join('; ')}`,
+      naprawa: '/coderabbit-setup (nadpisanie po potwierdzeniu) i commit na tej gałęzi, albo decyzja operatora: etap start z bezKonfigu: true (bot działa mimo odstępstw) albo z bezBota: true (projekt bez bota recenzji, /dev-pr --bez-bota).',
+    }
+  }
+  return { ostrzezenia, pola: {}, powod: null, naprawa: null }
 }
 
 // Wynik agenta przygotowania sprawdzany w JS: status, galaz, walidacja po rebase'ie i push — kazdy osobno w powodzie.
@@ -586,6 +774,36 @@ a w opisie PR sekcja \`## Otwarte wątki poprzednich części\` z linia \`- PR #
 (brak = sekcji nie dodajesz). Watkow nie rozwiazujesz i nie odpowiadasz w nich.\n`
 }
 
+// Punkt 63 (vibersi PR #24): uwaga z recenzji ogolnej bota nie ma watku. Decyzja operatora dla niej padala (mutacja odpowiedzi
+// w watku dla id recenzji = NOT_FOUND), a pozycja wracala losowo: raz pominieta, raz „odrzuc bez odpowiedzi”, ktorej nie da sie spelnic.
+// Id recenzji GraphQL ma prefiks PRR_ (watek: PRRT_); zbierz daje tez id syntetyczne „(recenzja ogolna) …”.
+function czyOgolna(w) {
+  const id = String(w.id || '')
+  return id.startsWith('PRR_') || id.startsWith('(recenzja ogolna)') || String(w.plik || '').startsWith('(recenzja ogolna)')
+}
+
+// Pozycje ogolne poza tura: z recenzji starszego commitu (bot nie powtorzyl ich przy czubku) i z decyzja zapisana komentarzem PR.
+function podzialOgolnych(watki, czubek) {
+  const zostaja = []
+  const stareOgolne = []
+  const rozstrzygnieteOgolne = []
+  for (const w of watki) {
+    if (!czyOgolna(w)) zostaja.push(w)
+    else if (w.decyzjaKomentarzem === true) rozstrzygnieteOgolne.push({ id: w.id, plik: w.plik, streszczenie: w.streszczenie })
+    else if (czubek && w.commitRecenzji && w.commitRecenzji !== czubek) stareOgolne.push({ id: w.id, plik: w.plik, streszczenie: w.streszczenie })
+    else zostaja.push(w)
+  }
+  return { zostaja, stareOgolne, rozstrzygnieteOgolne }
+}
+
+// Decyzja o watku idzie odpowiedzia w watku; o uwadze z recenzji ogolnej — komentarzem PR ze znacznikiem, ktory czyta zbierz.
+function wpisDecyzji(d) {
+  const ogolna = czyOgolna(d)
+  const znacznik = ogolna ? '<!-- dev-pr:{"decyzja":"operator","ogolna":true} -->' : '<!-- dev-pr:{"decyzja":"operator"} -->'
+  const tytul = ogolna ? `Decyzja operatora (uwaga z recenzji ogólnej${d.streszczenie ? `: ${String(d.streszczenie).trim()}` : ''})` : 'Decyzja operatora'
+  return { id: d.id, tryb: ogolna ? 'komentarz-pr' : 'watek', body: `${tytul}: ${String(d.tresc).trim()}\n\n${znacznik}` }
+}
+
 // Krok CLAUDE.md po czesci nieostatniej nie startuje: plik decyzji zadania jedzie w ostatniej czesci (vibersi PR #3: STOP
 // „brak pliku decyzji”).
 function claudeMdCzesci(czesc, czesci) {
@@ -614,6 +832,53 @@ const turyWykonane = (args && Number.isInteger(args.turyWykonane)) ? args.turyWy
 // PR wieloczesciowy: numer czesci i liczba czesci (z wyniku etapu start) — zbierz oddaje czesc do telemetrii (run.pr.czesc).
 const czesc = (args && Number.isInteger(args.czesc) && args.czesc >= 1) ? args.czesc : null
 const czesci = (args && Number.isInteger(args.czesci)) ? args.czesci : null
+const bezPusha = !!(args && args.bezPusha)
+// W35 (pilot mobile, run 4, 12.11): zakaz doklejony za krokiem PUSH nie zatrzymal agenta — `/dev-pr --claude-md --bez-push`
+// wypchnal commit na glowna i zwrocil push true. W trybie bez pusha krokow CI glownej i PUSH nie ma w poleceniu, a JS
+// zglasza push mimo trybu (pushMimoBezPusha), zamiast ufac jednemu zdaniu w prompcie.
+const KROK_BEZ_PUSHA = `BEZ PUSHA (decyzja operatora, bo push na glowna to deploy): nie uruchamiaj \`git push\`, \`git fetch\` ani \`gh run\`;
+   ciGlownej "nie-dotyczy", push false, pushDetal "bez pushu: decyzja operatora".`
+/** Kroki po commicie etapow claude-md i compound: CI glownej i push, a w trybie bez pusha jeden krok bez nich. @param {number} nr */
+function krokiPoCommicie(nr) {
+  return bezPusha ? `${nr}. ${KROK_BEZ_PUSHA}` : `${nr}. ${KROK_CI_GLOWNEJ}\n${nr + 1}. ${KROK_PUSH}`
+}
+// Analiza runu 4 (13.11): samo pole push z wyniku to slowo agenta, ktory pushowal — agent, ktory wypchnie i zwroci push false,
+// przeszedlby bez sladu. Osobny agent pomiaru pyta gita, czy commit jest na zdalnej galezi (push aktualizuje `origin/<galaz>`
+// lokalnie, wiec bez `git fetch`).
+const POMIAR_PUSHA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { zdalne: { type: 'array', items: { type: 'string' }, description: 'linie wyjscia git branch -r --contains; puste wyjscie = []' } },
+  required: ['zdalne'],
+}
+/** @param {string} nazwaEtapu @param {{ push?: boolean, commit?: string | null } | null} w @returns {Promise<boolean>} */
+async function pushMimoBezPusha(nazwaEtapu, w) {
+  if (!bezPusha || !w) return false
+  /** @type {string[]} */
+  let zdalne = []
+  if (w.commit && /^[0-9a-f]{7,40}$/.test(w.commit)) {
+    const pomiar = await agent(
+      `Uruchom w korzeniu repo dokladnie jedno polecenie: \`git branch -r --contains ${w.commit}\`. zdalne = linie wyjscia bez spacji
+na brzegach; puste wyjscie = []. Niczego nie zmieniaj i nie uruchamiaj \`git fetch\` ani \`git push\`. Zwroc obiekt zgodny ze schematem.`,
+      { schema: POMIAR_PUSHA, agentType: 'klasa-mechaniczny-pomiar', label: `pr:${nazwaEtapu}-pomiar-pusha:${zadanie}` }
+    )
+    if (pomiar) zdalne = pomiar.zdalne
+    else log(`/dev-pr ${nazwaEtapu}: UWAGA — pomiar pushu nie zwrocil wyniku; sprawdz recznie \`git branch -r --contains ${w.commit}\` (puste wyjscie = commit lokalny)`)
+  }
+  if (w.push !== true && !zdalne.length) return false
+  log(`/dev-pr ${nazwaEtapu}: UWAGA — commit ${w.commit} WYPCHNIETY mimo trybu bez pusha (--bez-push)${zdalne.length ? `: jest na ${zdalne.join(', ')}` : ''}; sprawdz origin i CI glownej`)
+  return true
+}
+// Etap start: operator swiadomie wiezie niewypchniete commity glownej w tym PR albo idzie bez poprawnego configu bota.
+const zGlowna = !!(args && args.zGlowna)
+const bezKonfigu = !!(args && args.bezKonfigu)
+// Projekt bez bota recenzji (punkt 39): start nie sprawdza configu bota ani progu jego recenzji, bramka merge'a nie czeka na
+// recenzje czubka, compound nie ma uwag bota do opisania. Tryb wlacza operator (skill: --bez-bota), nigdy wykrywanie.
+const bezBota = !!(args && args.bezBota)
+// Etap merge w trybie bez bota: operator zgodzil sie na merge PR bez zadnego checka CI.
+const zgodaBezCi = !!(args && args.zgodaBezCi)
+const reviewOstatniejTury = !!(args && args.reviewOstatniejTury)
+const decyzje = (args && Array.isArray(args.decyzje)) ? args.decyzje : []
 
 if (zadanie && !/^[\w.-]+$/.test(zadanie)) {
   return { status: 'BLAD', powod: `args.zadanie "${zadanie}" — nazwa katalogu zadania (litery, cyfry, . _ -); trafia do komend git w poleceniach agentow` }
@@ -623,6 +888,8 @@ if (!zadanie) {
 }
 
 phase('PR')
+
+const KOMENDA_STANU = `node .claude/scripts/pr/stan-pr.mjs`
 
 // ── Etap: start (Faza 0 — bramka wejscia + utworzenie PR) ─────────────────
 
@@ -641,7 +908,9 @@ Zwroc obiekt zgodny ze schematem.`,
   if (!t) return { status: 'BLAD', etap, powod: 'Odczyt tabeli czesci PR zwrocil null (agent padl).' }
   const tabelaCzesci = czesciZTabeli(t.tabela)
   if (!czesc && tabelaCzesci) {
-    const powod = `zadanie ma ${tabelaCzesci.length} części PR (tabela „Części PR” w podsumowaniu) — wysyłka /dev-pr --czesc 1, potem kolejne`
+    // Komendy powrotu w powodach i polach `naprawa` tego etapu to tryb autonomiczny bez merge'a: komenda bez liczby tur prowadzila
+    // operatora w tryb interaktywny (piszemy_wirale 08.11), a liczba tur bez --bez-merge to merge bez pytania.
+    const powod = `zadanie ma ${tabelaCzesci.length} części PR (tabela „Części PR” w podsumowaniu) — wysyłka /dev-pr 3 --bez-merge --czesc 1, potem kolejne`
     log(`/dev-pr: STOP — ${powod}`)
     return { status: 'STOP', etap, powod }
   }
@@ -662,11 +931,20 @@ Zwroc obiekt zgodny ze schematem.`,
 1. \`git fetch --prune origin\` (blad sieci nie przerywa — licz na lokalnych refach).
 2. ${krokBazy}
 3. wynik = ostatnia linia stdout 1:1 (takze przy kodzie wyjscia 3): \`node .claude/scripts/pr/rozmiar.mjs --baza <BAZA> --czubek ${czubek}\`.
+4. niewypchnieteGlowna = liczba z \`git rev-list --count "$(git merge-base main ${czubek})" ^origin/main\`; blad albo brak main = null.
+5. kontraktBota = stdout 1:1: \`node .claude/scripts/pr/kontrakt-bota.mjs --czubek ${czubek} --galaz main\`.
 Zwroc obiekt zgodny ze schematem.`,
     { schema: ROZMIAR_CZESCI, agentType: 'klasa-mechaniczny-pomiar', label: `pr:rozmiar-czesci:${cz ? cz.czesc : 'pr'}:${zadanie}` }
   )
   if (!pomiar) return { status: 'BLAD', etap, czesc, powod: 'Pomiar rozmiaru PR zwrocil null (agent padl).' }
-  const rozmiar = rozmiarCzesci(pomiar.wynik, cz || { czesc: null, pliki: null })
+  const stopStartu = bramkaStartu(pomiar, { zGlowna, bezKonfigu, bezBota })
+  for (const u of stopStartu.ostrzezenia) log(`/dev-pr: UWAGA — ${u}`)
+  if (stopStartu.powod) {
+    log(`/dev-pr: STOP — ${stopStartu.powod}`)
+    return { status: 'STOP', etap, ...(cz ? { czesc: cz.czesc, czesci: cz.czesci } : {}), ...stopStartu.pola, powod: stopStartu.powod, naprawa: stopStartu.naprawa }
+  }
+  const rozmiar = rozmiarCzesci(pomiar.wynik, cz || { czesc: null, pliki: null }, bezBota)
+  if (rozmiar.uwaga) log(`/dev-pr: UWAGA — ${rozmiar.uwaga}`)
   if (rozmiar.blad) {
     log(`/dev-pr${cz ? ` czesc ${cz.czesc}` : ''}: STOP — ${rozmiar.blad}`)
     return { status: 'STOP', etap, ...(cz ? { czesc: cz.czesc, czesci: cz.czesci } : {}), powod: rozmiar.blad, rozmiar: { pliki: rozmiar.pliki, tabela: cz ? cz.pliki : null, prog: PROG_CZESCI } }
@@ -674,7 +952,7 @@ Zwroc obiekt zgodny ze schematem.`,
   if (cz) {
     cz.pliki = rozmiar.pliki
     const scalona = `\`gh pr list --state merged --head ${cz.poprzednia} --json number -q length\` > 0, inaczej STOP
-   „czesc ${cz.czesc - 1} niezmergowana — najpierw /dev-pr --czesc ${cz.czesc - 1}”`
+   „czesc ${cz.czesc - 1} niezmergowana — najpierw /dev-pr 3 --bez-merge --czesc ${cz.czesc - 1} (dokonczy ture i zapyta o merge)”`
     // Rebase od ciecia tylko, gdy ciecie jest jeszcze w historii galezi; galaz juz na origin/main = rebase zrobiony; galaz po
     // rebase na starszy main (operator rozwiazal konflikt i wrocil pozniej) — zwykly rebase na nowy main.
     const rebase = `REBASE: (a) \`git merge-base --is-ancestor origin/main HEAD\` kod 0 — rebase=juz-wykonany, bez rebase'u;
@@ -700,7 +978,11 @@ i nie rozwiazujesz konfliktow.
    niepusty) = status KONFLIKT z ta lista; rebase w toku bez konfliktow albo brudne drzewo = STOP z powodem.
 ${kroki}
 4. KONFLIKT rebase'u: NIE rozwiazuj go i NIE rob \`git rebase --abort\` — status KONFLIKT, konflikty = \`git diff --name-only --diff-filter=U\`,
-   powod = komunikat gita (bez tresci plikow). Decyzje podejmuje operator.
+   powod = komunikat gita (bez tresci plikow). Decyzje podejmuje operator.${cz.czesc > 1 ? `
+   konfliktyZTur (kontekst dla operatora; dashboard 02.11: tura PR czesci 1 zmienila plik, ktory przebudowuje czesc 2):
+   PR = \`gh pr list --state merged --head ${cz.poprzednia} --json number -q '.[0].number'\`; commity tur = \`gh pr view <PR> --json commits
+   -q '.commits[] | select(.messageHeadline | startswith("fix(pr)")) | .oid'\`; dla kazdego \`gh api repos/{owner}/{repo}/commits/<oid>
+   -q '[.files[].filename]'\`. Plik z konflikty na tej liscie = wpis "<plik> <- <oid 7 zn> <temat commita>". Bez gh albo blad = [].` : ''}
 5. WALIDACJA (tylko gdy rebase=wykonany albo juz-wykonany): typecheck i testy projektu. FAIL = status STOP, powod z detalem, bez pushu.
    Gdy rebase=nie-dotyczy: walidacja=nie-dotyczy (koniec fazy przeszedl walidacje w autopilocie).
 6. PUSH: \`git push --force-with-lease --force-if-includes -u origin ${cz.galaz}\` — nadpisuje zdalna galaz tylko wtedy, gdy jej czubek
@@ -737,7 +1019,7 @@ Rebase zakonczony = status OK. Nie zmieniasz innych plikow i nie pushujesz. Zwro
       if (r.status === 'STOP') {
         return {
           status: 'STOP', etap, czesc: cz.czesc, czesci: cz.czesci, powod: `regeneracja plikow generowanych: ${r.powod || 'bez powodu'}`,
-          naprawa: `Rebase w toku. \`git rebase --abort\` wraca stan sprzed części; albo rozwiąż ręcznie (\`git status\`), \`git rebase --continue\` do końca, potem /dev-pr --czesc ${cz.czesc}.`,
+          naprawa: `Rebase w toku. \`git rebase --abort\` wraca stan sprzed części; albo rozwiąż ręcznie (\`git status\`), \`git rebase --continue\` do końca, potem /dev-pr 3 --bez-merge --czesc ${cz.czesc}.`,
         }
       }
       // KONFLIKT z regeneracji (inny plik albo suma nie do scalenia) idzie do operatora — kolejna proba trafilaby na to samo.
@@ -749,10 +1031,11 @@ Rebase zakonczony = status OK. Nie zmieniasz innych plikow i nie pushujesz. Zwro
     }
     if (!przyg) return { status: 'BLAD', etap, czesc, powod: 'Przygotowanie galezi czesci zwrocilo null — sprawdz `git status` i `git log -1`.' }
     if (przyg.status === 'KONFLIKT') {
-      log(`/dev-pr czesc ${cz.czesc}: KONFLIKT rebase'u — ${przyg.konflikty.join(', ')}`)
+      const zTur = przyg.konfliktyZTur || []
+      log(`/dev-pr czesc ${cz.czesc}: KONFLIKT rebase'u — ${przyg.konflikty.join(', ')}${zTur.length ? `; pliki zmienione przez tury PR czesci ${cz.czesc - 1}: ${zTur.join('; ')}` : ''}`)
       return {
-        status: 'KONFLIKT', etap, czesc: cz.czesc, czesci: cz.czesci, konflikty: przyg.konflikty, powod: przyg.powod,
-        naprawa: `Rebase zatrzymany na konflikcie (drzewo w trakcie rebase'u). Rozwiaz pliki, \`git add\` i \`git rebase --continue\` (do konca rebase'u), potem /dev-pr --czesc ${cz.czesc}; albo \`git rebase --abort\`.`,
+        status: 'KONFLIKT', etap, czesc: cz.czesc, czesci: cz.czesci, konflikty: przyg.konflikty, konfliktyZTur: zTur, powod: przyg.powod,
+        naprawa: `Rebase zatrzymany na konflikcie (drzewo w trakcie rebase'u). Rozwiaz pliki, \`git add\` i \`git rebase --continue\` (do konca rebase'u), potem /dev-pr 3 --bez-merge --czesc ${cz.czesc}; albo \`git rebase --abort\`.`,
       }
     }
     const blad = bladPrzygotowania(przyg, cz.galaz)
@@ -764,11 +1047,14 @@ Rebase zakonczony = status OK. Nie zmieniasz innych plikow i nie pushujesz. Zwro
     log(`/dev-pr czesc ${cz.czesc} z ${cz.czesci} (fazy ${cz.fazy}, ${cz.pliki} plikow do recenzji): galaz ${cz.galaz}, rebase ${przyg.rebase}, walidacja ${przyg.walidacja}, push ${przyg.pushDetal}`)
   }
   const zrodloOpisu = `git show 'feature/${zadanie}:docs/completed/${zadanie}`
+  // Weryfikacja partii, punkt 52: decyzja rozstrzygnieta w /dev-smoke (dopisek ZNACZNIK_ROZSTRZYGNIETEJ na koncu wiersza sekcji
+  // „Decyzje operatora”) trafiala do „Swiadomie nienaprawione”, bo za otwarte uchodzilo wszystko poza „## Zamkniete”.
+  const otwartyWpis = `otwarte = poza sekcja "## Zamkniete" i bez dopisku "${ZNACZNIK_ROZSTRZYGNIETEJ}" (wiersz sekcji "## Decyzje operatora" rozstrzygniety w smoke'u)`
   const opisCzesci = cz
     ? `\nCZESC ${cz.czesc} Z ${cz.czesci} (fazy ${cz.fazy}) — zrodla opisu zastepuja punkt a) nizej (katalog zadania na tej galezi
 moze nie miec podsumowania): tytul PR "<tytul zadania> — cz. ${cz.czesc} z ${cz.czesci} (fazy ${cz.fazy})"; podsumowanie z
 \`${zrodloOpisu}/${zadanie}-podsumowanie.md'\`, otwarte P3 z \`${zrodloOpisu}/${zadanie}-zadania.md'\` (sekcje "Do poprawy po review
-fazy N" dla faz ${cz.fazy}), otwarte wpisy z \`${zrodloOpisu}/known-issues.md'\` (brak pliku = brak wpisow). Pierwsza linia opisu:
+fazy N" dla faz ${cz.fazy}), otwarte wpisy z \`${zrodloOpisu}/known-issues.md'\` (${otwartyWpis}; brak pliku = brak wpisow). Pierwsza linia opisu:
 "Część ${cz.czesc} z ${cz.czesci} — fazy ${cz.fazy}${cz.ostatnia ? '' : '; kolejne części po merge\'u tej'}."\n${cz.czesc > 1 ? watkiPoprzednich(cz, zadanie) : ''}`
     : ''
   const wynik = await agent(
@@ -796,7 +1082,7 @@ STAN PULL REQUESTA:
      - podsumowanie z \`<katalog zadania>/${zadanie}-podsumowanie.md\` (gdy pliku nie ma — z pliku planu zadania),
      - sekcja \`## Swiadomie nienaprawione\` zlozona z: otwartych P3 z sekcji "## Do poprawy po review fazy N"
        w \`<katalog zadania>/*-zadania.md\` (wiersze \`- [ ]\` z tokenem [P3]) ORAZ otwartych wpisow
-       z \`<katalog zadania>/known-issues.md\` (otwarte = poza sekcja "## Zamkniete"). Gdy oba zrodla puste,
+       z \`<katalog zadania>/known-issues.md\` (${otwartyWpis}). Gdy oba zrodla puste,
        wpisz w tej sekcji jedna linie "Brak — wszystkie findingi review zamkniete."
      - ZADNYCH wartosci sekretow, tokenow ani hasel, takze gdy cytujesz known-issues.
   b) \`gh pr create --title "<tytul zadania>" --body-file /tmp/dev-pr-body-${zadanie}.md\`.
@@ -820,15 +1106,83 @@ Poza krokiem GALAZ NA GITHUBIE nie pushujesz; nie mergeujesz i nie zmieniasz kod
 
 // ── Etap: zbierz (Faza 2 — zebranie i klasyfikacja watkow) ────────────────
 
+const ROZWIAZANIE = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    rozwiazane: { type: 'array', items: { type: 'string' }, description: 'id watkow rozwiazanych mutacja resolveReviewThread' },
+    bledy: { type: 'array', items: { type: 'string' }, description: '"<id>: <tresc bledu>" dla watkow, ktorych nie udalo sie rozwiazac' },
+  },
+  required: ['rozwiazane', 'bledy'],
+}
+
+/**
+ * Watki potwierdzone przez bota po naszej poprawce rozwiazujemy od razu — inaczej bramka merge'a widzi je jako otwarte, a kolejna
+ * tura weryfikuje je bez zmiany kodu (dashboard PR #104).
+ * @param {Array<{ id: string, plik: string }>} lista
+ * @returns {Promise<{ rozwiazane: string[], bledy: string[] }>}
+ */
+async function rozwiazPotwierdzone(lista) {
+  if (!lista.length) return { rozwiazane: [], bledy: [] }
+  const r = await agent(
+    `Rozwiaz watki review pull requesta, w ktorych bot potwierdzil nasza poprawke (klasyfikator juz to sprawdzil). Nie odpowiadasz
+w watkach i nie zmieniasz kodu. Dla kazdego id: \`gh api graphql -F id=<id> -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'\`.
+isResolved true = id do rozwiazane; blad = "<id>: <tresc>" do bledy, bez ponawiania.
+Watki: ${JSON.stringify(lista)}
+Zwroc obiekt zgodny ze schematem.`,
+    { schema: ROZWIAZANIE, agentType: 'klasa-mechaniczny', label: 'pr:rozwiaz-potwierdzone' }
+  )
+  const wynik = r || { rozwiazane: [], bledy: lista.map((w) => `${w.id}: agent padl`) }
+  log(`/dev-pr: watki potwierdzone przez bota po poprawce — rozwiazane ${wynik.rozwiazane.length}/${lista.length}${wynik.bledy.length ? `, bledy: ${wynik.bledy.join('; ')}` : ''}`)
+  return wynik
+}
+
+// Wznowienie /dev-pr w nowej sesji: tury, decyzje i recenzja czubka z PR, bez klasyfikacji modelem.
+if (etap === 'stan') {
+  const o = await agent(
+    `stanPr = stdout 1:1 komendy \`${KOMENDA_STANU}\`. Niczego nie zmieniaj. Zwroc obiekt zgodny ze schematem.`,
+    { schema: STAN_PR_ODCZYT, agentType: 'klasa-mechaniczny-pomiar', label: `pr:stan:${zadanie}` }
+  )
+  const stan = odczytStanuPr(o && o.stanPr)
+  if (!stan) return { status: 'BLAD', etap, powod: `stan-pr.mjs nieczytelny: ${String(o && o.stanPr).slice(0, 300)}` }
+  const sufit = stan.tury >= SUFIT_TUR
+  log(`/dev-pr: PR #${stan.pr}, tury ${stan.tury}/${SUFIT_TUR}, watki otwarte ${stan.liczniki.otwarty}, rozstrzygniete ${stan.liczniki.rozstrzygniety}, recenzja czubka: ${stan.recenzjaCzubka.powod}`)
+  return { status: 'OK', etap, ...stan, sufit, nastepnyKrok: sufit ? 'merge' : 'zbierz' }
+}
+
+// Decyzja operatora o watku zapisana odpowiedzia ze znacznikiem: przezywa sesje i zdejmuje watek z kolejnych tur (aa-exam PR #51).
+if (etap === 'decyzja') {
+  const wpisy = decyzje.filter((d) => d && typeof d.id === 'string' && typeof d.tresc === 'string' && d.tresc.trim())
+  if (!wpisy.length) return { status: 'BLAD', etap, powod: 'Brak args.decyzje: [{ id, tresc }]' }
+  const tresci = wpisy.map(wpisDecyzji)
+  const zapis = await agent(
+    `Zapisz decyzje operatora na pull requescie zadania "${zadanie}". Tresc kazdego wpisu to dokladnie pole body, bez zmian.
+Wpis z tryb "watek": mutacja \`addPullRequestReviewThreadReply\` z bloku gh (id = id watku). Wpis z tryb "komentarz-pr" (uwaga z recenzji
+ogolnej, nie ma watku): \`gh pr comment --body-file <plik z body>\` na PR biezacej galezi. Nie rozwiazuj watkow i nie zmieniaj kodu.
+Sukces = id do zapisane, blad = "<id>: <tresc>" do bledy.
+Wpisy: ${JSON.stringify(tresci)}
+Zwroc obiekt zgodny ze schematem.${BLOK_GH}`,
+    { schema: ZAPIS_DECYZJI, agentType: 'klasa-mechaniczny', label: `pr:decyzja:${zadanie}` }
+  )
+  if (!zapis) return { status: 'BLAD', etap, powod: 'Zapis decyzji zwrocil null (agent padl).' }
+  log(`/dev-pr: decyzje operatora zapisane w watkach ${zapis.zapisane.length}/${wpisy.length}${zapis.bledy.length ? `, bledy: ${zapis.bledy.join('; ')}` : ''}`)
+  return { status: zapis.bledy.length ? 'BLAD' : 'OK', etap, ...zapis }
+}
+
 if (etap === 'zbierz') {
   const wynik = await agent(
     `Jestes klasyfikatorem uwag z code review bota dla pull requesta zadania "${zadanie}" (tura ${tura}).
 Czytasz i klasyfikujesz. NIE naprawiasz kodu, NIE odpowiadasz w watkach, NIE commitujesz.
 
+0. stanPr = stdout 1:1 komendy \`${KOMENDA_STANU}\`. Watek ze stanem \`rozstrzygniety\` albo \`naprawiony-czeka-na-bota\` ma juz decyzje:
+   nie oceniasz jej od nowa. Zapisz go w watki[] z dowolna klasa i \`nowyZarzut\` = true tylko wtedy, gdy bot po naszej odpowiedzi zglosil
+   NOWY zarzut (zwykle potwierdzenie albo uprzejma odpowiedz to false). Orkiestrator usunie pozostale z tury.
 1. Ustal numer PR, czubek galezi i liczbe zmienionych plikow (\`gh pr view --json number,headRefOid,changedFiles\` → \`prNumer\`, \`headRefOid\`, \`plikiPr\`)
    i pobierz WSZYSTKIE watki review przez GraphQL
    (zapytanie w bloku gh nizej). Wez tylko te z \`isResolved: false\`. Dolacz tresc recenzji ogolnych
-   (\`gh pr view --json reviews\`) jako pozycje z plikiem "(recenzja ogolna)".
+   (\`gh pr view --json reviews\`) jako pozycje z plikiem "(recenzja ogolna)", id recenzji i \`commitRecenzji\` = commit_id tej recenzji
+   (\`gh api repos/{owner}/{repo}/pulls/<nr>/reviews\`). \`decyzjaKomentarzem\` = true, gdy w komentarzach PR (\`gh pr view --json comments\`)
+   jest komentarz ze znacznikiem \`"ogolna":true\`, ktorego tresc dotyczy tej samej uwagi. Watek review: \`commitRecenzji\` null.
 2. Ustal \`recenzjaAktualna\`: czy najnowsza recenzja bota dotyczy biezacego \`headRefOid\`. Gdy recenzja jest
    starsza od czubka galezi, ustaw false — skill zdecyduje, czy czekac na recenzje przyrostowa.
 3. Dla KAZDEGO watku ustal klase wg rubryki:
@@ -842,6 +1196,10 @@ Czytasz i klasyfikujesz. NIE naprawiasz kodu, NIE odpowiadasz w watkach, NIE com
 
    Przeczytaj ostatni komentarz bota w watku: gdy po naszej odpowiedzi podtrzymuje zarzut, nie klasyfikuj watku jako \`odrzuc\`.
    \`naszaOdpowiedz\` = true, gdy w watku po pierwszym komentarzu bota jest komentarz autora innego niz bot.
+   POTWIERDZONE: watek z nasza odpowiedzia o poprawce („Naprawione w <sha>”), po ktorej OSTATNI komentarz jest bota i potwierdza
+   poprawke bez nowego zarzutu, pytania ani prosby — bot czesto potwierdza, ale watku nie rozwiazuje. Taki watek NIE trafia do
+   watki[], tylko do potwierdzone[] (id, plik): klasyfikowany jako \`napraw\` dawal zbedna ture (dashboard PR #104, tura 2).
+   Bot cos dopytuje albo czesciowo podtrzymuje zarzut = zwykla klasyfikacja w watki[].
 4. Dla kazdego watku wypelnij \`wplywNaProjekt\` — to jest pole, ktore operator czyta przy wyborze.
    Odpowiedz w nim na trzy pytania, konkretnie, nie ogolnikami:
    - czy to KLASA bledu, ktora sie powtorzy (czy zobaczymy to samo w kolejnym pull requescie)?
@@ -865,11 +1223,20 @@ Zwroc obiekt zgodny ze schematem.${BLOK_STANU_PR}${BLOK_GH}`,
     { schema: ZEBRANE, agentType: 'klasa-orkiestracyjny', effort: 'medium', label: `pr:zbierz:tura-${tura}` }
   )
   if (!wynik) return { status: 'BLAD', etap, powod: 'Zbieranie watkow zwrocilo null (agent padl).' }
+  const ogolne = podzialOgolnych(wynik.watki || [], wynik.headRefOid)
+  if (ogolne.stareOgolne.length || ogolne.rozstrzygnieteOgolne.length) log(`/dev-pr tura ${tura}: uwagi z recenzji ogolnej poza tura — starszy commit ${ogolne.stareOgolne.length}, z decyzja ${ogolne.rozstrzygnieteOgolne.length}`)
+  const potwierdzone = await rozwiazPotwierdzone(wynik.potwierdzone || [])
+  const stanPr = odczytStanuPr(wynik.stanPr)
+  if (!stanPr) log(`/dev-pr tura ${tura}: UWAGA — stan-pr.mjs nieczytelny; decyzje i licznik tur tylko z argumentow skilla`)
+  const turaBiezaca = turaZeStanu(tura, stanPr)
+  if (turaBiezaca !== tura) log(`/dev-pr: PR ma juz ${stanPr.tury} tur napraw — tura ${tura} z argumentu zastapiona tura ${turaBiezaca}`)
+  const poStanie = watkiPoStanie(ogolne.zostaja, stanPr)
+  if (poStanie.rozstrzygniete.length || poStanie.czekajaNaBota.length) log(`/dev-pr tura ${turaBiezaca}: poza tura — rozstrzygniete ${poStanie.rozstrzygniete.length}, poprawki czekajace na bota ${poStanie.czekajaNaBota.length}`)
 
   // Liczniki w JS (Filar 3: agent nigdy nie liczy tego, co JS wie na pewno).
-  const token = tokenTury(tura, wynik.headRefOid)
-  const watki = (wynik.watki || []).map((w) => ({ ...w, waga: wagaWatku(w), token }))
-  const wagiPoprawione = (wynik.watki || []).filter((w) => wagaWatku(w) !== w.waga).length
+  const token = tokenTury(turaBiezaca, wynik.headRefOid)
+  const watki = poStanie.zostaja.map((w) => ({ ...w, waga: wagaWatku(w), token }))
+  const wagiPoprawione = poStanie.zostaja.filter((w) => wagaWatku(w) !== w.waga).length
   if (wagiPoprawione) log(`/dev-pr: ${wagiPoprawione}x waga klasy nie-defektu ustawiona na 0`)
   const licznik = {}
   for (const k of KLASY) licznik[k] = watki.filter((w) => w.klasa === k).length
@@ -888,13 +1255,16 @@ Zwroc obiekt zgodny ze schematem.${BLOK_STANU_PR}${BLOK_GH}`,
   const rek = rekomendacja({
     mergeable: wynik.mergeable, mergeStateStatus: wynik.mergeStateStatus, ciZielone: wynik.ciZielone, ciDetal: wynik.ciDetal,
     watkiNapraw: licznik['napraw'] + licznik['napraw-szerzej'], watkiDoOperatora: licznik['do-operatora'],
-    watkiOdrzucBezOdpowiedzi: watki.filter((w) => w.klasa === 'odrzuc' && w.naszaOdpowiedz !== true).length,
-  }, tura - 1)
-  log(`/dev-pr tura ${tura}: rekomendacja ${rek}`)
-  log(`/dev-pr tura ${tura}: ${watki.length} nierozwiazanych watkow (napraw ${licznik['napraw']}, szerzej ${licznik['napraw-szerzej']}, odrzuc ${licznik['odrzuc']}, do-operatora ${licznik['do-operatora']}), klastrow: ${klastry.length}${wynik.recenzjaAktualna ? '' : ' — UWAGA: recenzja NIE dotyczy biezacego czubka galezi'}`)
+    // Uwaga z recenzji ogolnej nie ma watku, wiec odpowiedzi nie dostanie: nie liczy sie jako „odrzuc bez odpowiedzi” (punkt 63).
+    watkiOdrzucBezOdpowiedzi: watki.filter((w) => w.klasa === 'odrzuc' && w.naszaOdpowiedz !== true && !czyOgolna(w)).length,
+    // Punkt 55 (stara dziura): nieczytelny stan-pr dawal recenzjaCzubka: undefined, a `ok !== false` przepuszczal MERGUJ.
+    recenzjaCzubka: stanPr ? stanPr.recenzjaCzubka : { ok: false, powod: 'stan PR nieczytelny' },
+  }, turaBiezaca - 1)
+  log(`/dev-pr tura ${turaBiezaca}: rekomendacja ${rek}`)
+  log(`/dev-pr tura ${turaBiezaca}: ${watki.length} nierozwiazanych watkow (napraw ${licznik['napraw']}, szerzej ${licznik['napraw-szerzej']}, odrzuc ${licznik['odrzuc']}, do-operatora ${licznik['do-operatora']}), klastrow: ${klastry.length}${wynik.recenzjaAktualna ? '' : ' — UWAGA: recenzja NIE dotyczy biezacego czubka galezi'}`)
   // plikiPr i prNumer ida do wyniku runu — z niego telemetria buduje run.pr (miara: P1/P2 bota na 100 plikow PR);
   // headRefOid — czubek, na ktorym telemetria liczy blame linii watku (ucieczki do bota, E5-20).
-  return { status: 'OK', etap, tura, rekomendacja: rek, token, watki, licznik, klastry, recenzjaAktualna: wynik.recenzjaAktualna, plikiPr: wynik.plikiPr, prNumer: wynik.prNumer ?? null, czesc, uwagi: wynik.uwagi || null, headRefOid: wynik.headRefOid ?? null }
+  return { status: 'OK', etap, tura: turaBiezaca, rekomendacja: rek, token, watki, licznik, klastry, potwierdzone, rozstrzygniete: poStanie.rozstrzygniete, czekajaNaBota: poStanie.czekajaNaBota, stareOgolne: ogolne.stareOgolne, rozstrzygnieteOgolne: ogolne.rozstrzygnieteOgolne, recenzjaAktualna: wynik.recenzjaAktualna, plikiPr: wynik.plikiPr, prNumer: wynik.prNumer ?? null, czesc, uwagi: wynik.uwagi || null, headRefOid: wynik.headRefOid ?? null }
 }
 
 // ── Etap: napraw (Faza 4 — naprawa, odpowiedzi, commit, push) ─────────────
@@ -947,18 +1317,19 @@ poprawka lamiaca ktorakolwiek z nich wraca jako kolejny komentarz bota albo jako
       go z plikow watku i wpisz do odpowiedzi);
    c) kazdy plik z (b) sprawdzony wg (a) i poprawiony tam, gdzie lamie regule;
    d) odpowiedz w watku wymienia sprawdzone pliki (glob, liczba i lista poprawionych) — bot widzi, ze regula objeta w calosci.
-   ZAKAZ TEST-WEAKENINGU (twardy): nie modyfikuj istniejacych testow ani asercji, zeby przeszly —
-   napraw implementacje. Testy mozesz DODAWAC. Gdy uwaga bota dotyczy brakujacego przypadku brzegowego,
-   dopisz test, ktory ten przypadek pokrywa.
+   ZAKAZ TEST-WEAKENINGU (twardy): nie osłabiaj asercji zachowania, zeby przeszly — napraw implementacje. Testy mozesz DODAWAC.
+   Gdy uwaga bota dotyczy brakujacego przypadku brzegowego, dopisz test, ktory ten przypadek pokrywa. Wyjatki, oba nazwane w commicie:
+   atrapa odtwarzajaca sekwencje wywolan, gdy watek wymaga zmiany tej sekwencji; test, ktory opisuje zachowanie zmieniane przez watek.
 2. WALIDACJA przed commitem: typecheck, testy, build. Wynik zapisz w \`walidacjaDetal\` (ktore komendy,
    z jakim skutkiem). Walidacja FAIL => NIE commituj i NIE pushuj, zwroc walidacja="FAIL" z detalem.
-3. ODPOWIEDZI W WATKACH. Kazdy watek z obu list dostaje odpowiedz:
-   - naprawiony: co konkretnie zmienilismy i gdzie (plik:linia), jednym-dwoma zdaniami,
-   - odrzucony: dlaczego — dokument decyzji i uzasadnienie z pola \`uzasadnienie\`. Odmowa bez dokumentu decyzji
-     jest niedopuszczalna — wtedy NIE odpowiadaj odmowa, tylko zostaw watek nieruszony.
-   Odpowiedzi pisz po polsku. NIE rozwiazuj watkow — rozwiazany watek znika operatorowi z widoku.
-4. COMMIT jawnym pathspec zmienionych plikow (ZAKAZ \`git add -A\` i \`git add .\`), komunikat
-   \`fix(pr): tura ${tura} — poprawki po review bota\`. Potem \`git push\`.
+3. COMMIT jawnym pathspec zmienionych plikow (ZAKAZ \`git add -A\` i \`git add .\`), komunikat
+   \`fix(pr): tura ${tura} — poprawki po review bota\`. Potem \`git push origin "$(git branch --show-current)"\`.
+4. ODPOWIEDZI W WATKACH, po pushu. Kazdy watek z obu list dostaje odpowiedz po polsku, zakonczona osobna linia ze znacznikiem:
+   - naprawiony: co konkretnie zmienilismy i gdzie (plik:linia), jednym-dwoma zdaniami, „Naprawione w <sha>”, znacznik
+     \`<!-- dev-pr:{"decyzja":"naprawione","tura":${tura},"sha":"<pelny SHA commita>"} -->\`,
+   - odrzucony: dlaczego — dokument decyzji i uzasadnienie z pola \`uzasadnienie\`, znacznik \`<!-- dev-pr:{"decyzja":"odrzucone","tura":${tura}} -->\`.
+     Odmowa bez dokumentu decyzji jest niedopuszczalna — wtedy NIE odpowiadaj odmowa, tylko zostaw watek nieruszony.
+   NIE rozwiazuj watkow — rozwiazany watek znika operatorowi z widoku.
 5. GUARD PLIKOW BINARNYCH: po commicie \`git diff --numstat HEAD~1..HEAD\`; plik z "-" zamiast liczb,
    ktory NIE jest legalnym binarium (.png .jpg .jpeg .gif .webp .avif .ico .bmp, .woff .woff2 .ttf .otf,
    .pdf .zip .gz .mp4 .mp3, bun.lockb), wpisz do plikiBinarne[]. Typowa przyczyna: surowe bajty sterujace
@@ -1002,38 +1373,57 @@ if (etap === 'merge') {
     `Zbierz stan pull requesta zadania "${zadanie}" na potrzeby bramki merge'a. NICZEGO nie mergeuj,
 nie zmieniaj kodu i nie odpowiadaj w watkach — masz TYLKO odczytac fakty.
 
-1. Stan PR i CI wg bloku stanu nizej.
-2. Policz nierozwiazane watki review (GraphQL jak w bloku gh): \`watkiNapraw\` = te, ktore dotycza realnego
-   defektu do naprawy, \`watkiDoOperatora\` = te wymagajace decyzji produktowej. Watki \`isResolved: true\`
-   i watki, na ktore odpowiedzielismy odmowa z cytatem, NIE licza sie do zadnej z tych liczb.
+1. Stan PR i CI wg bloku stanu nizej. ciBrak = true, gdy \`statusCheckRollup\` jest pusty (PR nie ma zadnego checka), inaczej false.
+   ciTylkoBot = true, gdy jedynym checkiem PR jest check bota recenzji (CodeRabbit), inaczej false.
+2. stanPr = stdout 1:1 komendy \`${KOMENDA_STANU}\`. Watkow nie liczysz i nie oceniasz: robi to orkiestrator.
 
 Zwroc obiekt zgodny ze schematem.${BLOK_STANU_PR}${BLOK_GH}`,
     { schema: MERGE_STAN, agentType: 'klasa-orkiestracyjny', effort: 'medium', label: `pr:merge-stan:${zadanie}` }
   )
   if (!stan) return { status: 'BLAD', etap, powod: 'Odczyt stanu PR zwrocil null (agent padl).' }
 
+  const stanPr = odczytStanuPr(stan.stanPr)
+  const tury = stanPr ? stanPr.tury : turyWykonane
+  const krotkieReview = krotkieReviewTury(stanPr, reviewOstatniejTury)
+  const faktyBramki = {
+    mergeable: stan.mergeable, mergeStateStatus: stan.mergeStateStatus, ciZielone: stan.ciZielone, ciDetal: stan.ciDetal,
+    // Nieznany stan nie moze dac MERGUJ: otwarty watek bez naszej decyzji liczy sie jak defekt do naprawy.
+    watkiNapraw: stanPr ? stanPr.liczniki.otwarty : 1, watkiDoOperatora: 0,
+    recenzjaCzubka: stanPr ? stanPr.recenzjaCzubka : { ok: false, powod: `stan-pr.mjs nieczytelny: ${String(stan.stanPr).slice(0, 200)}` },
+    czekanieNaBota: stanPr?.czekanieNaBota ?? null,
+    krotkieReview,
+    bezBota, ciBrak: stan.ciBrak, ciTylkoBot: stan.ciTylkoBot === true, zgodaBezCi,
+  }
+  const informacje = stanPr ? {
+    rozstrzygniete: stanPr.watki.filter((w) => w.stan === 'rozstrzygniety').map((w) => w.plik),
+    czekajaNaBota: stanPr.watki.filter((w) => w.stan === 'naprawiony-czeka-na-bota').map((w) => w.plik),
+    poLimicieBota: stanPr.czekanieNaBota?.poLimicie ? stanPr.czekanieNaBota.watki : [],
+    reviewDecision: stanPr.reviewDecision,
+  } : null
+
   // BRAMKA LICZONA W JS: MERGUJ wtedy i tylko wtedy, gdy wszystkie warunki z warunkiMerge sa spelnione.
-  const warunki = warunkiMerge(stan).map(({ nazwa, ok, jest }) => ({ nazwa, ok, jest }))
-  const rek = rekomendacja(stan, turyWykonane)
+  const warunki = warunkiMerge(faktyBramki).map(({ nazwa, ok, jest }) => ({ nazwa, ok, jest }))
+  const rek = rekomendacja(faktyBramki, tury)
   log(`/dev-pr: rekomendacja ${rek}`)
   if (rek !== 'MERGUJ') {
     const niespelnione = warunki.filter((w) => !w.ok)
-    return { status: 'GOTOWY-DO-DECYZJI', etap, rekomendacja: rek, stan, niespelnione, warunki }
+    return { status: 'GOTOWY-DO-DECYZJI', etap, rekomendacja: rek, stan: faktyBramki, niespelnione, warunki, informacje, krotkieReview }
   }
   if (!auto) {
-    log("/dev-pr: wszystkie warunki merge'a spelnione — merge zostaje decyzja operatora (tryb interaktywny)")
-    return { status: 'GOTOWY-DO-MERGE', etap, rekomendacja: rek, stan, warunki }
+    log("/dev-pr: wszystkie warunki merge'a spelnione — merge zostaje decyzja operatora (tryb interaktywny albo --bez-merge)")
+    return { status: 'GOTOWY-DO-MERGE', etap, rekomendacja: rek, stan: faktyBramki, warunki, informacje }
   }
   const merge = await agent(
-    `Wszystkie warunki bramki merge'a dla pull requesta zadania "${zadanie}" zostaly spelnione i zweryfikowane
-w kodzie orkiestratora (mergeable, mergeStateStatus, zero watkow do naprawy, zero do operatora, CI zielone).
-Wykonaj merge: \`gh pr merge --squash --delete-branch\`. Gdy komenda zwroci blad — NIE probuj innych strategii
+    `Decyzje o merge'u pull requesta zadania "${zadanie}" podjal operator, a warunki bramki zweryfikowal kod orkiestratora
+(mergeable, mergeStateStatus, watki, CI${bezBota ? '' : ', recenzja czubka'}). Nie oceniasz tej decyzji i nie sprawdzasz jej z dokumentami projektu.
+Wykonaj: \`gh pr merge --squash --delete-branch\`. Gdy komenda zwroci blad — NIE probuj innych strategii
 ani \`--admin\`: zwroc zmergowany=false z trescia bledu. Zwroc obiekt zgodny ze schematem.${BLOK_GH}`,
-    { schema: MERGE_WYNIK, agentType: 'klasa-orkiestracyjny', effort: 'medium', label: `pr:merge:${zadanie}` }
+    // Klasa bez CLAUDE.md: agent z dokumentami projektu odmowil merge'a po decyzji operatora (aa-exam PR #48).
+    { schema: MERGE_WYNIK, agentType: 'klasa-mechaniczny', label: `pr:merge:${zadanie}` }
   )
   if (!merge) return { status: 'BLAD', etap, stan, powod: 'Merge zwrocil null — sprawdz stan PR recznie przed ponowieniem.' }
   log(`/dev-pr: merge ${merge.zmergowany ? 'wykonany' : 'NIE wykonany'} — ${merge.detal}`)
-  return { status: merge.zmergowany ? 'ZMERGOWANY' : 'GOTOWY-DO-DECYZJI', etap, rekomendacja: rek, stan, merge, warunki }
+  return { status: merge.zmergowany ? 'ZMERGOWANY' : 'MERGE-NIEUDANY', etap, rekomendacja: rek, stan: faktyBramki, merge, warunki, informacje }
 }
 
 // ── Etap: claude-md (po potwierdzonym merge'u — CLAUDE.md uzgodniony z kodem) ─
@@ -1052,15 +1442,19 @@ nastepny krok, po bramce rozmiaru liczonej w orkiestratorze.
 
 1. GALAZ: glowna = \`gh repo view --json defaultBranchRef -q .defaultBranchRef.name\`; bez remote albo bez gh: main, gdy
    \`git rev-parse --verify --quiet refs/heads/main\` zwraca SHA, inaczej master. naGlownej = false (i koniec, nic nie zmieniaj),
-   gdy \`git branch --show-current\` to inna galaz albo \`git status --porcelain\` ma linie inne niz CLAUDE.md. Gdy \`git remote\`
-   jest niepusty: \`git pull --ff-only\`; blad = naGlownej false i tresc bledu w uwagi.
-2. PLIK DECYZJI: \`ls docs/decisions/*-${zadanie}.md\`. Brak = plikDecyzji null i koniec. poleClaudeMd = wartosc linii
+   gdy \`git branch --show-current\` to inna galaz. Inne zmienione pliki w drzewie nie blokuja, bo commit idzie jawnymi sciezkami: wymien je w uwagi.
+   Gdy \`git remote\` jest niepusty: \`git pull --ff-only\`; blad = naGlownej false i tresc bledu w uwagi.
+2. PLIK DECYZJI: \`ls docs/decisions/*-${zadanie}.md\`. Brak = plikDecyzji null, prZmergowany = \`gh pr list --state merged --limit 200
+   --json headRefName -q '[.[] | select(.headRefName == "feature/${zadanie}" or (.headRefName | startswith("feature/${zadanie}-cz")))] | length'\`
+   wieksze od 0 (bez gh albo blad = null) i koniec. Przy pliku decyzji prZmergowany = null. poleClaudeMd = wartosc linii
    \`claude_md:\` z frontmattera. Wartosc "uzgodniono" = koniec bez zmian (krok juz wykonany).
 3. FAKTY: punkty sekcji "## Do CLAUDE.md po merge'u" do fakty[] (punkt "brak" pomin).
 4. znPrzed = \`git show HEAD:CLAUDE.md | wc -m\` (brak CLAUDE.md w HEAD = 0).
 5. Gdy fakty[] niepuste, wprowadz je do CLAUDE.md: kazdy fakt raz, w sekcji, ktorej dotyczy. Zdanie, ktoremu fakt przeczy,
    popraw albo usun zamiast dopisywac obok. Bez historii zadania, dat i uzasadnien — te zostaja w pliku decyzji. Fakt, ktory
    CLAUDE.md juz zawiera, pomin. Innych zmian w CLAUDE.md nie rob.
+   Fakt sprzeczny z kodem (sprawdz grepem to, co twierdzi o kodzie; aa-exam: plik decyzji kazal usunac proxy, a next.config je ustawia):
+   nie wprowadzaj go, wpisz do rozjazdy[] jako "<fakt> — <plik:linia>".
    Fakt o zmiennej srodowiska (vibersi: zmienna wymagana w trybie produkcyjnym opisana jako opcjonalna): wymagalnosc bierzesz
    z walidatora konfiguracji (plik:linia) — np. schemat Zod env albo funkcja sprawdzajaca konfiguracje (\`grep -rn <NAZWA> src\`),
    nie z brzmienia pliku decyzji. Zmienna wymagana warunkowo opisujesz z warunkiem trybu ("wymagana gdy <warunek>"); bez
@@ -1075,8 +1469,15 @@ Zwroc obiekt zgodny ze schematem.`,
   if (!u.naGlownej) {
     return { status: 'STOP', etap, powod: `krok CLAUDE.md wymaga galezi ${u.glowna} z czystym drzewem${u.uwagi ? ` (${u.uwagi})` : ''}`, naprawa: `\`git switch ${u.glowna} && git pull --ff-only\`, potem ${ponow}` }
   }
+  // Zadanie zrobione poza archiwizacja /dev-docs-complete (vibersi poczta-monitoring-limitow, 01.11) nie ma pliku decyzji, a PR
+  // jest zmergowany: STOP z rada „po merge'u ponow” prowadzil w petle. Nie ma faktow do uzgodnienia — krok pominiety.
+  if (!u.plikDecyzji && u.prZmergowany === true) {
+    const powod = `zadanie bez pliku docs/decisions/ (PR zmergowany, zadanie poza archiwizacja /dev-docs-complete) — brak faktow do uzgodnienia`
+    log(`/dev-pr: krok CLAUDE.md pominiety — ${powod}`)
+    return { status: 'OK', etap, pominiety: true, powod }
+  }
   if (!u.plikDecyzji) {
-    return { status: 'STOP', etap, powod: `brak pliku docs/decisions/<data>-${zadanie}.md na ${u.glowna} — PR niezmergowany albo zadanie sprzed docs/decisions/`, naprawa: `Po merge'u PR: ${ponow}` }
+    return { status: 'STOP', etap, powod: `brak pliku docs/decisions/<data>-${zadanie}.md na ${u.glowna} — PR zadania niezmergowany${u.prZmergowany === null ? ' albo nie dalo sie tego sprawdzic (gh)' : ''}`, naprawa: `Po merge'u PR: ${ponow}` }
   }
   if (u.poleClaudeMd === 'uzgodniono') {
     log(`/dev-pr: ${u.plikDecyzji} juz ma claude_md: uzgodniono — bez zmian`)
@@ -1099,21 +1500,32 @@ Zwroc obiekt zgodny ze schematem.`,
    \`git commit -m "docs(${zadanie}): CLAUDE.md uzgodniony po merge'u"\` — temat w jednej linii, stopka wylacznie drugim \`-m\`.
    commit = krotki hash.
 3. pole = sama wartosc (bez "claude_md: ") z \`git show HEAD:${u.plikDecyzji} | grep -m1 '^claude_md:'\`.
-4. ${KROK_PUSH}
+${krokiPoCommicie(4)}
 Zwroc obiekt zgodny ze schematem.`,
     { schema: UZGODNIENIE_COMMIT, agentType: 'klasa-mechaniczny', label: `pr:claude-md-commit:${zadanie}` }
   )
   if (!c || c.pole !== 'uzgodniono') {
     return { status: 'BLAD', etap, powod: `pole claude_md po commicie: ${c ? c.pole : 'brak wyniku agenta'} — sprawdz ${u.plikDecyzji} i \`git log -1\`` }
   }
+  const naruszenie = await pushMimoBezPusha('claude-md', c)
   if (!c.push) log(`/dev-pr: UWAGA — commit ${c.commit} bez pusha (${c.pushDetal}); pojedzie z nastepna galezia`)
+  logCiGlownej('claude-md', c.ciGlownej)
   log(`/dev-pr: CLAUDE.md uzgodniony (${u.znPrzed} -> ${u.znPo} zn), ${u.plikDecyzji}: claude_md: uzgodniono, commit ${c.commit}`)
-  return { status: 'OK', etap, plikDecyzji: u.plikDecyzji, fakty: u.fakty, zmiany: u.zmiany, znPrzed: u.znPrzed, znPo: u.znPo, commit: c.commit, push: c.push, pushDetal: c.pushDetal }
+  if (u.rozjazdy?.length) log(`/dev-pr: UWAGA — fakty sprzeczne z kodem, niewprowadzone: ${u.rozjazdy.join('; ')}`)
+  return { status: 'OK', etap, plikDecyzji: u.plikDecyzji, fakty: u.fakty, rozjazdy: u.rozjazdy || [], zmiany: u.zmiany, znPrzed: u.znPrzed, znPo: u.znPo, commit: c.commit, ciGlownej: c.ciGlownej, push: c.push, pushDetal: c.pushDetal, pushMimoBezPusha: naruszenie }
 }
 
 // ── Etap: compound (Faza 7 — baza wiedzy + petla zwrotna do reviewerow) ───
+// Petla zwrotna (pkt 3 promptu) proponuje reviewerowi tylko regule ogolna. piszemy_wirale: 4 propozycje dla correctness-reviewer
+// (03.11 i 09.11) bez decyzji, bo .claude/agents/ nalezy do szablonu i sync je nadpisuje — w projekcie nie bylo jak ich wdrozyc.
+// Klasa projektowa wraca jako wpis z paths i ocena wyzszego szczebla; propozycji nie wysylamy poza projekt (prywatny kod).
 
 if (etap === 'compound') {
+  // Compound PR dokumentuje klasy bledow, ktore bot znalazl PO naszym review (pole ucieczki). Bez bota nie ma tego materialu.
+  if (bezBota) {
+    log('/dev-pr: compound pominiety — tryb bez bota, brak uwag bota do zapisania w bazie wiedzy')
+    return { status: 'POMINIETY', etap, powod: 'tryb bez bota: compound PR opisuje uwagi bota, a tych nie ma', wpisy: [], propozycjeBramek: [], bramkiWdrozone: [], propozycjeDoReviewerow: [] }
+  }
   const wynik = await agent(
     `Jestes czescia pipeline'u /dev-pr. Ten etap zamienia uwagi bota z tego pull requesta we wpisy bazy wiedzy,
 bo bez nich te same klasy bledow wracaja w kolejnym PR.
@@ -1132,17 +1544,29 @@ ${JSON.stringify(watkiWejsciowe, null, 2)}
    \`bledy\` i sprawdz drugi raz; dalej kod 1 — usun plik i dopisz "<tytul>: <bledy>" do odmowy.
    Po zapisie wpisow: \`node .claude/scripts/wiedza/wiedza.mjs indeks --zapisz\` (wpisy regula oraz kod/lint bez pola bramka;
    generuje docs/learned-patterns.md; \`zapisany: false\` = bramka indeksu, plik bez zmian, indeks=bramka). Pola bramka nie ustawiasz.
+2a. ${MECHANIZM_W_KODZIE}
 3. PETLA ZWROTNA DO REVIEWEROW. Sprawdz, czy ktoras klasa uwagi wystepuje w tym pull requescie
    NIE PIERWSZY RAZ — porownaj z wpisami w docs/solutions/ i z indeksem docs/learned-patterns.md. Dla klasy, ktora
-   pojawia sie po raz DRUGI albo kolejny, zaproponuj regule do KONKRETNEGO agenta-reviewera
-   (.claude/agents/<nazwa>.md), np. brakujacy naglowek bezpieczenstwa -> security-sentinel,
-   brak limitu czasu w kliencie HTTP -> correctness-reviewer, rozjazd z wymaganiem -> spec-compliance-reviewer.
-   **NIE EDYTUJ plikow agentow.** To sa PROPOZYCJE do raportu — wdrozenie jest decyzja operatora,
-   bo zmiana promptu reviewera dotyka kazdej przyszlej fazy kazdego zadania.
+   pojawia sie po raz DRUGI albo kolejny, rozstrzygnij, czy jej regula dotyczy KAZDEGO projektu, czy tylko tego.
+   Kryterium to "dotyczy kazdego projektu", nie "nie da sie przypiac do sciezek": paths "**" przypina kazda regule.
+   a) Regula PROJEKTOWA (wynika z plikow, domeny albo bibliotek tego projektu): BEZ propozycji do reviewera. Regula zostaje
+      we wpisie z pkt 1 z polem paths i dociera do builderow i reviewerow przez wycinek wiedzy. Klasa wrocila mimo reguly,
+      wiec ocen szczebel tego wpisu od nowa, od kod, potem lint: wpis kod albo lint wraca jako propozycja bramki (pkt 2a).
+      Szczebel regula zostaje tylko wtedy, gdy lekcja wymaga osadu; szczebel_powod mowi, dlaczego nie wyzej. Prog doBramki
+      indeksu (suma ucieczek co najmniej 3, skill dev-compound) dziala osobno: drugiej propozycji bramki dla tej klasy nie dopisujesz.
+   b) Regula OGOLNA (dotyczy kazdego projektu, bez wzgledu na jego pliki, domene i biblioteki): zaproponuj ja KONKRETNEMU
+      agentowi-reviewerowi (.claude/agents/<nazwa>.md), np. brakujacy naglowek bezpieczenstwa -> security-sentinel,
+      brak limitu czasu w kliencie HTTP -> correctness-reviewer, rozjazd z wymaganiem -> spec-compliance-reviewer.
+      Tresc reguly pisz bez nazw plikow, tabel i pojec tego projektu.
+   **NIE EDYTUJ plikow agentow.** Pliki .claude/agents/ naleza do szablonu i sync-template je nadpisuje, wiec propozycja
+   ogolna to propozycja do repo szablonu, nie zmiana w tym projekcie. Niczego nie wysylaj poza ten projekt (zadnego issue,
+   pull requesta ani commita w innym repo): propozycje przenosi operator, recznie.
 4. Gdy propozycje sa niepuste, dopisz na koncu docs/reviews/propozycje-do-reviewerow.md sekcje
-   \`## <data z \`date +%F\`> ${zadanie}\` z jedna linia na propozycje: \`- <agent> ← <klasa>: <regula> (wystapila w: <podstawa>)\`.
-   Gdy pliku nie ma, utworz go z naglowkiem \`# Propozycje do reviewerow\` i zdaniem: "Propozycje z compoundu /dev-pr —
-   wdrozenie w plikach agentow jest decyzja operatora." Sciezke zwroc w plikPropozycji (bez propozycji: null).
+   \`## <data z \`date +%F\`> ${zadanie}\`, pod naglowkiem linie "Do repo szablonu: reguly ogolne, do przeniesienia recznie przez operatora."
+   i jedna linie na propozycje: \`- <agent> ← <klasa>: <regula> (wystapila w: <podstawa>)\`.
+   Gdy pliku nie ma, utworz go z naglowkiem \`# Propozycje do reviewerow\` i zdaniem: "Propozycje regul ogolnych z compoundu /dev-pr,
+   do przeniesienia do repo szablonu. Plikow .claude/agents/ w projekcie nie edytujemy: sync szablonu je nadpisuje."
+   Sciezke zwroc w plikPropozycji (bez propozycji: null).
 ${odlozone.length ? `4a. WATKI ODLOZONE (otwarte po suficie tur albo odlozone do kolejnej czesci — bez nosnika gina po merge'u):
 ${JSON.stringify(odlozone, null, 2)}
    Gdy katalog docs/completed/${zadanie}/ istnieje w drzewie: dopisz do docs/completed/${zadanie}/known-issues.md (brak pliku = utworz
@@ -1151,23 +1575,26 @@ ${JSON.stringify(odlozone, null, 2)}
    (czesc nieostatnia) = odlozoneZapisane 0 — start kolejnej czesci zbierze je z PR.
 ` : ''}5. Zacommituj artefakty bazy wiedzy jawnym pathspec (docs/solutions/, docs/learned-patterns.md,
    docs/CONCEPTS.md, docs/reviews/propozycje-do-reviewerow.md, docs/completed/${zadanie}/known-issues.md — te, ktore realnie zmieniles), bez \`git add -A\` i \`git add .\`.
-   commit = krotki hash; bez zmian do zacommitowania commit null, push false, pushDetal "brak commita" i pomin pkt 6.
-6. ${KROK_PUSH}
+   commit = krotki hash; bez zmian do zacommitowania commit null, push false, pushDetal "brak commita"${bezPusha ? '' : ' i pomin pkt 7 (pkt 6 robisz)'}.
+${krokiPoCommicie(6)}${bezPusha ? '' : `
    Po merge'u z \`--delete-branch\` biezaca galaz to glowna, wiec push wysyla commit compoundu na glowna — bez niego
-   nastepny pull request wiozlby ten commit, a krok CLAUDE.md zatrzymalby sie na rozjechanej galezi glownej.
+   nastepny pull request wiozlby ten commit, a krok CLAUDE.md zatrzymalby sie na rozjechanej galezi glownej.`}
 
 Zwroc obiekt zgodny ze schematem.`,
     { schema: COMPOUND_PR, agentType: 'klasa-orkiestracyjny', effort: 'medium', label: `pr:compound:${zadanie}` }
   )
   if (!wynik) return { status: 'BLAD', etap, powod: 'Compound zwrocil null — baza wiedzy nie zostala zasilona.' }
   const bramki = propozycjeBramek(wynik.wpisy)
-  log(`/dev-pr compound: ${wynik.wpisy.length} wpisow w docs/solutions/, indeks: ${wynik.indeks}, odmow: ${wynik.odmowy.length}, propozycji bramek: ${bramki.length}, propozycji do reviewerow: ${wynik.propozycjeDoReviewerow.length}`)
+  const wdrozone = bramkiWdrozone(wynik.wpisy)
+  log(`/dev-pr compound: ${wynik.wpisy.length} wpisow w docs/solutions/, indeks: ${wynik.indeks}, odmow: ${wynik.odmowy.length}, propozycji bramek: ${bramki.length}, bramek juz w kodzie: ${wdrozone.length}, propozycji do reviewerow (reguly ogolne, do repo szablonu): ${wynik.propozycjeDoReviewerow.length}`)
   // Propozycje mialy zero artefaktow w repo mimo 19 compoundow (ETAP1B §4) — brak pliku przy niepustej liscie widac w logu.
   if (wynik.propozycjeDoReviewerow.length && !wynik.plikPropozycji) log('/dev-pr compound: UWAGA — propozycje bez zapisu do docs/reviews/propozycje-do-reviewerow.md')
   if (wynik.indeks === 'bramka') log(`/dev-pr compound: ${INDEKS_PELNY}`)
   if (odlozone.length) log(`/dev-pr compound: watki odlozone ${odlozone.length}, w known-issues.md: ${wynik.odlozoneZapisane || 0}`)
   if (wynik.commit && !wynik.push) log(`/dev-pr compound: UWAGA — commit ${wynik.commit} bez pusha (${wynik.pushDetal}); wypchnij go przed kolejnym PR i krokiem CLAUDE.md`)
-  return { status: 'OK', etap, ...wynik, propozycjeBramek: bramki, uwagaIndeksu: wynik.indeks === 'bramka' ? INDEKS_PELNY : '' }
+  logCiGlownej('compound', wynik.ciGlownej)
+  const naruszenie = await pushMimoBezPusha('compound', wynik)
+  return { status: 'OK', etap, ...wynik, propozycjeBramek: bramki, bramkiWdrozone: wdrozone, uwagaIndeksu: wynik.indeks === 'bramka' ? INDEKS_PELNY : '', pushMimoBezPusha: naruszenie }
 }
 
-return { status: 'BLAD', powod: `Nieznany etap "${etap}". Dozwolone: start, zbierz, napraw, merge, claude-md, compound.` }
+return { status: 'BLAD', powod: `Nieznany etap "${etap}". Dozwolone: start, stan, decyzja, zbierz, napraw, merge, claude-md, compound.` }
