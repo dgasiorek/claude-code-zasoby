@@ -1,0 +1,49 @@
+{
+  "opis": "Profil stacku vue-spring (slot danych, D15): wartości zależne od stacku, które czytają skrypty i hooki rdzenia. Front Vue stoi na Vite, więc klucze env klienta i E2E są jak w stacku web; klucze Supabase zostają, bo czyta je rdzeń E2E (projekt bez Supabase doctor oznacza jako „nie dotyczy”). Plik nakłada tools/apply-stack.sh --stack vue-spring.",
+  "env": {
+    "prefiksPubliczny": "VITE_",
+    "adresSupabase": "VITE_SUPABASE_URL",
+    "kluczSupabase": [
+      "VITE_SUPABASE_PUBLISHABLE_KEY",
+      "VITE_SUPABASE_ANON_KEY"
+    ],
+    "plikiDev": [
+      ".env",
+      ".env.local"
+    ],
+    "plikE2eLokalny": ".env.e2e.local",
+    "aplikacjaE2e": "Vite w trybie e2e",
+    "wbudowane": [
+      "MODE",
+      "DEV",
+      "PROD",
+      "SSR",
+      "BASE_URL"
+    ]
+  },
+  "e2e": {
+    "katalogSeedow": "e2e/seeds",
+    "katalogRunnerow": "e2e",
+    "plikFlow": null
+  },
+  "zrodla": {
+    "frontend": "^src/"
+  },
+  "testy": {
+    "powiazane": "vitest related --run"
+  },
+  "komendyCli": [
+    "vitest",
+    "vue-tsc",
+    "mvn"
+  ],
+  "szablon": {
+    "repo": "https://github.com/dgasiorek/claude-code-zasoby.git",
+    "innyWariant": {
+      "nazwa": "web (React + Supabase)",
+      "zaleznosc": "react",
+      "obecna": true,
+      "repo": "https://github.com/AIBiz-Automatyzacje/claude-code-starter.git"
+    }
+  }
+}

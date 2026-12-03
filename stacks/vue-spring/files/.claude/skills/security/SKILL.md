@@ -5,7 +5,7 @@ description: "Reguły bezpieczeństwa dla kodu Spring Boot (Java 21, Spring Secu
 
 # Bezpieczeństwo implementacji
 
-Reguły dla kodu, który piszesz w projekcie Spring Boot + Vue 3. Uzupełniają sekcję Bezpieczeństwo w `.claude/rules/coding-rules.md` razem z jej sekcją stosu (sekrety, SQL z parametrami, walidacja wejścia, źródło roli, limity) i jej nie powtarzają. Przy każdej regule stoi powód, żeby przypadek spoza przykładu dało się rozstrzygnąć tym samym rozumowaniem.
+Reguły dla kodu, który piszesz w projekcie Spring Boot + Vue 3. Uzupełniają sekcję Bezpieczeństwo w `.claude/rules/coding-rules.md` razem z tą samą sekcją `.claude/rules/stack.md` (sekrety, SQL z parametrami, walidacja wejścia, źródło roli, limity) i jej nie powtarzają. Przy każdej regule stoi powód, żeby przypadek spoza przykładu dało się rozstrzygnąć tym samym rozumowaniem.
 
 ## Spring Security i autoryzacja
 
@@ -34,6 +34,7 @@ Reguły dla kodu, który piszesz w projekcie Spring Boot + Vue 3. Uzupełniają 
 - Actuator wystawia na zewnątrz tylko `health` (i `info`, gdy nie ujawnia wersji); `env`, `heapdump`, `configprops` i `metrics` zostają za autoryzacją albo wyłączone, bo `env` i `heapdump` oddają sekrety z pamięci.
 - CORS ma jawną listę originów, bez `*` przy żądaniach z poświadczeniami; springdoc i swagger są wyłączone w profilu produkcyjnym.
 - Sekrety czytasz z `${VAR:default}` albo Consula; w `application*.yml`, kodzie frontu (zmienne `VITE_*` trafiają do paczki przeglądarki) i logach ich nie ma.
+- Sekret w obiekcie konfiguracji (`@ConfigurationProperties`, rekord ustawień klienta) ma typ, który nie wypisuje wartości w `toString`, logu ani komunikacie błędu walidacji (pole z maską w nadpisanym `toString` rekordu, `char[]` albo własne opakowanie zamiast gołego `String`), bo błąd bindowania i walidacji wypisuje cały obiekt do logu startu, wyjścia testu i transkryptu agenta.
 
 ## Dane w odpowiedziach i logach
 

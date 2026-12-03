@@ -49,8 +49,20 @@ tools/apply-stack.sh --stack vue-spring --accept-drift
 tools/apply-stack.sh --stack vue-spring --publish --push
 ```
 
-Krok 2–3 robi też GitHub Action (`.github/workflows/stack.yml`) na każdy push do `main`:
-publikuje gałęzie stosów albo czerwieni się na drifcie.
+Krok 2–3 robisz ręcznie: workflow CI dla stosów (`.github/workflows/stack.yml`) nie powstał, więc drift
+nie czerwieni niczego sam.
+
+## Sloty stackowe upstreamu
+
+Od listopada 2026 upstream wydziela tekst zależny od stacku do slotów (rejestr: `stacks/sloty.json` — plik upstreamu,
+nie nasz): `.claude/stack/*`, `.claude/rules/stack.md`, `references/stack.md` skilli i dwa sloty plikowe w
+`.claude/scripts/`. Rdzeń odsyła do nich po nazwie sekcji, więc nasza wersja slotu zachowuje nagłówki wersji web.
+Upstream buduje swoje warianty (`stacks/expo/`) własnym `stacks/zbuduj.mjs`; zostajemy przy `apply-stack.sh`, bo
+`zbuduj.mjs` nie wykrywa driftu.
+
+Każdy slot jest w `overlay.tsv` jako `replace` albo na liście pominiętych w komentarzu manifestu (wersja web pasuje
+do frontu na Vite + agent-browser). Pominiętych slotów baseline nie pilnuje — przy merge'u upstreamu przejrzyj
+`git diff <base.ref> main -- stacks/sloty.json` i zmiany tych plików.
 
 ## Jak projekt konsumuje gałąź stosu
 
@@ -95,9 +107,10 @@ Kody wyjścia: `0` OK, `2` błąd użycia/manifestu, `3` wymaga przeglądu czło
    Nadpisywanie 1000-linijkowego workflowu dla pięciu linii się nie opłaca — uruchamiaj
    `/freshness-audit` z zawężeniem (`args.skille`) na skille stosu, a upstreamowi zgłoś czytanie
    tej listy z `.claude/.stack-applied`.
-2. `dev-autopilot-wf.js` ma zaszyte `vite build`, rozgrzewkę `vitest`, dev server na `:5173`
-   i `supabase db push` w db-sync. Docelowo: komendy walidacyjne w pliku kontraktu projektu
-   (`.claude/stack/commands.json`), czytane przez workflow.
+2. Środowisko E2E rdzenia (`.claude/scripts/e2e/`, bootstrap autopilota) wymaga projektu Supabase e2e: klucze bazy
+   z `profil.json` (`env.adresSupabase`, `env.kluczSupabase`), `supabase db push`, konto w Supabase Auth. Stos bez
+   Supabase nie ma autonomicznego E2E — sloty vue-spring kierują scenariusze do opt-outu `[Manual]` albo do testów
+   integracyjnych. (Wcześniejsza luka — `vite build` i `vitest` zaszyte w autopilocie — upstream zamknął slotami.)
 3. Bramki git zakładają jedno repo w katalogu projektu. `cn-projects` i `gio-projects` to
    workspace'y z kilkoma repo i workspace root **nie jest** repozytorium — potrzebna mapa repo.
 

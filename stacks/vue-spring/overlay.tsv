@@ -37,6 +37,21 @@ new	.claude/skills/vue-tailwind-guidelines/resources/testing.md	files/.claude/sk
 replace	.claude/skills/security/SKILL.md	files/.claude/skills/security/SKILL.md
 replace	.claude/skills/security/resources/protokol-audytu.md	files/.claude/skills/security/resources/protokol-audytu.md
 
+# --- Sloty stackowe rdzenia (rejestr upstreamu: stacks/sloty.json) ---
+# Pominiete, bo wersja web pasuje do frontu Vue na Vite + agent-browser: stack/fix-e2e.md, stack/po-fazie.md,
+# scripts/e2e/adapter.mjs, scripts/bramki/stack.mjs, skills/dev-smoke/references/stack.md,
+# skills/weryfikacja-setup/references/stack.md. Nowy slot w sloty.json = przejrzyj go i dopisz tu albo do listy wyzej.
+replace	.claude/stack/buildery.md	files/.claude/stack/buildery.md
+replace	.claude/stack/walidacja.md	files/.claude/stack/walidacja.md
+replace	.claude/stack/e2e-srodowisko.md	files/.claude/stack/e2e-srodowisko.md
+replace	.claude/stack/plan-e2e.md	files/.claude/stack/plan-e2e.md
+replace	.claude/stack/profil.json	files/.claude/stack/profil.json
+replace	.claude/rules/stack.md	files/.claude/rules/stack.md
+replace	.claude/skills/dev-plan/references/stack.md	files/.claude/skills/dev-plan/references/stack.md
+replace	.claude/skills/dev-prep/references/stack.md	files/.claude/skills/dev-prep/references/stack.md
+replace	.claude/skills/dev-compound/references/stack.md	files/.claude/skills/dev-compound/references/stack.md
+replace	.claude/skills/dev-docs-complete/references/stack.md	files/.claude/skills/dev-docs-complete/references/stack.md
+
 # --- Reguly: upstreamowe zostaja, stos dopisuje swoja sekcje ---
 append	.claude/rules/coding-rules.md	fragments/coding-rules-stos.md
 append	.claude/skills/dev-plan/SKILL.md	fragments/dev-plan-stos.md
