@@ -69,6 +69,7 @@ const KATEGORIE_STOPU = [
   [/^warunek \d+ nie ?spe[lł]niony|warunki bramki/i, 'bramka-wejscia'],
   [/^execute fazy/i, 'execute'],
   [/scribe padl/i, 'scribe'],
+  [/reviewerow nie oddalo wyniku/i, 'reviewerzy'],
   [/\bP1\b/, 'P1'],
   [/fix|tura poprawkowa|BINARNE/i, 'fix-FAIL'],
   [/SRODOWISK|\.env\.e2e|env-up|agent-browser/i, 'E2E-srodowisko'],
@@ -141,8 +142,26 @@ function czubekPr(wynik) {
 }
 
 /**
- * `run.pr` z wyniku etapu `zbierz` dev-pr (klasa bledu, os i waga ze slownika KLASY_BLEDOW w dev-pr-wf.js; It. 1 krok 8).
- * Jeden run = jedna tura; raport liczy UNIKALNE watki per zadanie (suma po turach zawyza o 43% — przeglad D5 §8 pkt 4).
+ * Etapy dev-pr, ktorych wynik niesie watki bota: `zbierz` (jedna tura) i `tury` (petla trybu autonomicznego: watki wszystkich
+ * tur jednego wywolania, kazdy raz).
+ */
+export const ETAPY_Z_WATKAMI = ['zbierz', 'tury']
+
+/**
+ * Czubek PR z chwili, gdy watek zebrano pierwszy raz: prefiks SHA z tokenu tury (`tura-N@<12 znakow SHA>`). W wyniku petli `tury`
+ * watki z wczesniejszych tur maja inny czubek niz rekord, a po turze napraw ich linie nosza juz commit poprawki.
+ * @param {Record<string, unknown>} watek @param {string | null} czubekRekordu
+ * @returns {string | null} null, gdy watek jest z czubka rekordu albo nie ma tokenu
+ */
+function czubekWatku(watek, czubekRekordu) {
+  const sha = typeof watek.token === 'string' ? watek.token.split('@')[1] ?? '' : ''
+  return RE_SHA.test(sha) && !(czubekRekordu ?? '').startsWith(sha) ? sha : null
+}
+
+/**
+ * `run.pr` z wyniku etapu `zbierz` albo `tury` dev-pr (klasa bledu, os i waga ze slownika KLASY_BLEDOW w dev-pr-wf.js; It. 1 krok 8).
+ * Run to jedna tura (`zbierz`) albo wszystkie tury jednego wywolania (`tury`); raport liczy UNIKALNE watki per zadanie (suma po
+ * turach zawyza o 43% — przeglad D5 §8 pkt 4).
  * @param {Record<string, unknown>} wynik wynik runu z pliku harnessu
  * @param {Set<string> | null} klasyZRegula klasy z regula w wiedzy projektu (P10); null = wiedza nieodczytana
  */
@@ -150,12 +169,13 @@ function rekordPr(wynik, klasyZRegula) {
   const watki = Array.isArray(wynik.watki) ? wynik.watki.map(obiekt) : []
   /** @param {string} waga */
   const ile = (waga) => watki.filter((w) => w.waga === waga).length
+  const head = czubekPr(wynik)
   return {
     numer: liczbaLubNull(wynik.prNumer), tura: liczbaLubNull(wynik.tura), pliki: liczbaLubNull(wynik.plikiPr),
     // PR wieloczesciowy (P20 S2): numer czesci z etapu zbierz; null = zadanie jednym PR albo run sprzed P20.
     czesc: liczbaLubNull(wynik.czesc),
     // Czubek PR z chwili zbierania — kod, ktory bot skomentowal; na nim skan liczy blame linii watku (ucieczki, E5-20).
-    head: czubekPr(wynik),
+    head,
     uwagi_razem: watki.length, p1: ile('P1'), p2: ile('P2'), p3: ile('P3'),
     // Rekomendacja liczona w JS dev-pr-wf (P5); koszyk A–D (ETAP1B) — producent w It. 2.
     koszyk: null, rekomendacja: tekstLubNull(wynik.rekomendacja),
@@ -163,6 +183,8 @@ function rekordPr(wynik, klasyZRegula) {
       id: tekstLubNull(w.id), klasa: tekstLubNull(w.klasaBledu), severity: tekstLubNull(w.waga), plik: tekstLubNull(w.plik),
       os: tekstLubNull(w.os), decyzja: tekstLubNull(w.klasa),
       ma_regule: klasyZRegula && typeof w.klasaBledu === 'string' ? klasyZRegula.has(w.klasaBledu) : null,
+      // Tylko watek zebrany na innym czubku niz `head` rekordu (wczesniejsza tura petli `tury`): skan liczy na nim blame.
+      ...(czubekWatku(w, head) ? { head: czubekWatku(w, head) } : {}),
       /** @type {import('./ucieczki.mjs').Ucieczka | null} kubelek ucieczki — dopisuje skan (git i raporty review projektu) */
       ucieczka: null,
     })),
@@ -219,6 +241,17 @@ export function rekordOgrodu(ogrod) {
 }
 
 /**
+ * Pliki testow z flake'iem infrastruktury w runie (punkt 8): lista z wyniku autopilota, bez powtorzen; null, gdy wynik pola
+ * nie ma (run sprzed punktu 8 albo inny workflow). Czyta ja .claude/scripts/telemetria/niestabilne.mjs.
+ * @param {unknown} lista
+ * @returns {string[] | null}
+ */
+export function niestabilneTesty(lista) {
+  if (!Array.isArray(lista)) return null
+  return [...new Set(lista.filter((p) => typeof p === 'string' && p))]
+}
+
+/**
  * @param {{ harness: Record<string, unknown> | null, status: StatusRunu, agenci: KosztAgenta[], bootstrap: unknown,
  *   szablon?: import('./szablon.mjs').WersjaSzablonu | null, klasyZRegula?: Set<string> | null }} we
  */
@@ -247,11 +280,13 @@ export function rekordRunu(we) {
     szablon: we.szablon ?? null,
     // Producenci w pozniejszych iteracjach: profil stacku i smoke (It. 3). Klucze sa od razu — raport nie moze
     // zgadywac ksztaltu. MANUAL: P14. Ogrod: P15 (nowe pole z nowych runow — WERSJA_REKORDU bez zmian).
-    pr: nazwaWorkflowu === 'dev-pr-wf' && wynik.etap === 'zbierz' ? rekordPr(wynik, we.klasyZRegula ?? null) : null,
+    pr: nazwaWorkflowu === 'dev-pr-wf' && ETAPY_Z_WATKAMI.includes(String(wynik.etap)) ? rekordPr(wynik, we.klasyZRegula ?? null) : null,
     manual_razem: manualRazem(raporty),
     profil_stacku: null,
     smoke: null,
     ogrod: rekordOgrodu(wynik.ogrod),
+    // Punkt 8 (testy niestabilne): nowe pole z nowych runow, tez przy STOP-ie — WERSJA_REKORDU bez zmian, jak ogrod.
+    niestabilne_testy: niestabilneTesty(wynik.niestabilneTesty),
   }
 }
 

@@ -5,6 +5,7 @@ import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from
 import { basename, join } from 'node:path'
 
 import { plikKluczy, skanujTranskrypty, zapiszTrafienia } from './klucze.mjs'
+import { znakiKoduTranskryptu } from './odczyt-kodu.mjs'
 import { rekordyRunu } from './skan.mjs'
 import { epizodySesji, rekordSkilla, scalEpizody } from './skill.mjs'
 import { analizujTranskrypt } from './transkrypt.mjs'
@@ -17,10 +18,14 @@ import { czytajJsonl, katalogProjektu, katalogRepo, znajdzRuny } from './zrodla.
 // 6: projekt = katalog repo (korzen z .git) zamiast katalogu cwd agenta, pole repo (P22 F1). 7: agent.kontekst.narzedzia_n
 // i tools_zn z api-request-shape (E5-18). 8: skill pomocniczy narzedziem konczy sie z tura, /clear zamyka epizod,
 // epizod „sesja glowna bez skilla”, skill.po_clear (E5-19). 9: run.pr.head i run.pr.klasy[].ucieczka (E5-20).
-export const WERSJA_REKORDU = 9
+// 10: skill.zatrzymania i skill.subagenci_per_typ, narzędzie makiet jest krokiem epizodu /dev-smoke (plan odbioru, IU-3).
+// 11: skill.kod_zn i skill.kod_badaczy_zn (dev-plan 1.1, znalezisko 68). 12: skill.czysty_start (punkt odniesienia flagi
+// ctx_start) i epizod dev-plan:przeglad (przeglad planu w nowej sesji). 13: faza.budowanie (miary listy wdrozen 2026-12-21).
+// 14: koszt wg modelu i odczyt cache po cenie z cennika (WERSJA_CENNIKA w cennik.mjs, audyt pod Opus 5.6).
+export const WERSJA_REKORDU = 14
 // Zapas tylu minut przed znacznikiem ostatniego skanu: transkrypt bywa dopisywany chwile po hooku Stop.
 const ZAPAS_ZNACZNIKA_MS = 10 * 60 * 1000
-const SCRATCHPAD = /\/tmp\/claude-[^/]+\/.*\/scratchpad(?:\/|$)/
+const SCRATCHPAD = /[\\/](?:tmp|Temp)[\\/]claude[^\\/]*[\\/].*[\\/]scratchpad(?:[\\/]|$)/
 
 /**
  * @typedef {object} OpcjeZbierania
@@ -125,23 +130,24 @@ function sesjeGlowne(projekty) {
 }
 
 /**
- * Koszt subagenta sesji glownej po id wywolania narzedzia Agent (meta.json → toolUseId).
+ * Koszt i znaki przeczytanego kodu subagenta sesji glownej po id wywolania narzedzia Agent (meta.json → toolUseId).
  * @param {string} katalogSesji
- * @returns {Map<string, number>}
+ * @returns {Map<string, { koszt: number, kod: number }>}
  */
-function kosztySubagentow(katalogSesji) {
+function miarySubagentow(katalogSesji) {
   const katalog = join(katalogSesji, 'subagents')
-  /** @type {Map<string, number>} */
-  const koszty = new Map()
-  if (!existsSync(katalog)) return koszty
+  /** @type {Map<string, { koszt: number, kod: number }>} */
+  const miary = new Map()
+  if (!existsSync(katalog)) return miary
   for (const n of readdirSync(katalog).filter((x) => x.endsWith('.meta.json'))) {
     const meta = czytajJsonl(join(katalog, n)).wpisy[0]
     const transkrypt = join(katalog, n.replace(/\.meta\.json$/, '.jsonl'))
     if (typeof meta?.toolUseId === 'string' && existsSync(transkrypt)) {
-      koszty.set(meta.toolUseId, analizujTranskrypt(czytajJsonl(transkrypt).wpisy).koszt_jedn)
+      const { wpisy } = czytajJsonl(transkrypt)
+      miary.set(meta.toolUseId, { koszt: analizujTranskrypt(wpisy).koszt_jedn, kod: znakiKoduTranskryptu(wpisy) })
     }
   }
-  return koszty
+  return miary
 }
 
 /**
@@ -174,13 +180,14 @@ function rekordySkilli(op) {
   for (const [slug, lista] of Map.groupBy(sesje, (s) => s.slug)) {
     const { cwd, epizody } = epizodyProjektu(lista)
     const repo = katalogRepo(typeof cwd === 'string' ? cwd : null)
-    /** @type {Map<string, Map<string, number>>} */
-    const kosztyPerSesja = new Map()
+    /** @type {Map<string, ReturnType<typeof miarySubagentow>>} */
+    const miaryPerSesja = new Map()
     for (const e of epizody) {
       if (!e.odpowiedzi.size) continue
-      if (!kosztyPerSesja.has(e.sesja)) kosztyPerSesja.set(e.sesja, kosztySubagentow(join(op.projekty, slug, e.sesja)))
-      const koszty = kosztyPerSesja.get(e.sesja) ?? new Map()
-      const r = rekordSkilla(e, (id) => koszty.get(id) ?? null)
+      for (const s of e.sesje) if (!miaryPerSesja.has(s)) miaryPerSesja.set(s, miarySubagentow(join(op.projekty, slug, s)))
+      // Podagenci uruchomieni po wznowieniu leżą w katalogu nowej sesji (aa-exam: 10 z 14 podagentów odbioru bez kosztu).
+      const miara = (/** @type {string} */ id) => [...e.sesje].map((s) => miaryPerSesja.get(s)?.get(id)).find((m) => m !== undefined)
+      const r = rekordSkilla(e, (id) => miara(id)?.koszt ?? null, (id) => miara(id)?.kod ?? null)
       rekordy.push({
         v: WERSJA_REKORDU, ts: new Date(op.terazMs).toISOString(), projekt: nazwaProjektu(slug, repo ?? (typeof cwd === 'string' ? cwd : null)), repo,
         run: null, zadanie: null, workflow: null, ...r, otwarty: !e.zamkniety, klucz: `skill|${e.klucz}`,

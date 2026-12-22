@@ -83,7 +83,7 @@ test('/dev-plan: pole IU „Znika z obecnej wersji” — zrodla listy i decyzji
   assert.match(pola, /Znika z obecnej wersji \(IU z makietami, która modyfikuje istniejący plik\), Wzorce do naśladowania,/)
   const pole = pola.split('\n').find((l) => l.startsWith('- **Znika z obecnej wersji**'))
   assert.ok(pole, 'opis pola w 3.4')
-  assert.match(pole, /Elementy bierzesz z pola „Dziś pokazuje” checklisty \(0\.3\), a bez niego z plików `Modyfikuj` tej IU; decyzję z zasady w wymaganiach albo w checkliście\./)
+  assert.match(pole, /Elementy bierzesz z pola „Dziś pokazuje” checklisty \(0\.3\), a bez niego z pola „Elementy obecnego ekranu” mapy kodu \(1\.1\); brak w obu to luka, którą uzupełnia agent; decyzję z zasady w wymaganiach albo w checkliście\./)
   assert.match(pole, /Bez zasady pytasz w Fazie 2: decyzji nie wymyślasz i nie zostawiasz builderowi\./)
   assert.match(pole, /element, który znika, nie wraca w Podejściu ani w scenariuszach, także gdy ma go plik z „Wzorców do naśladowania”/)
   assert.match(sekcja(PLAN, '### Faza 2: Pytania planistyczne', '### Faza 3'), /Przy przebudowie istniejącego ekranu albo maila bez zasady „znika czy zostaje” w źródle i w checkliście pytasz o nią tutaj/)
@@ -105,9 +105,10 @@ test('pytanie blokera i problem domkniecia: po polsku, prostym jezykiem, z opcja
   assert.match(blok, /PYTANIE BLOKERA \(gdy zwracasz status blocked\)/)
   assert.match(blok, /Piszesz je po polsku, prostym jezykiem, w tej kolejnosci: \(1\) co blokuje prace i gdzie/)
   assert.match(blok, /\(2\) opcje do wyboru, kazda z jednym zdaniem skutku, \(3\) ktora opcje rekomendujesz i dlaczego/)
-  // Kazdy builder (parallel i serial) dostaje prompt przez promptIU, wiec blok nie zalezy od plannera ani pliku roli stacku.
-  assert.match(EXECUTE, /const promptIU = \(iu\) => `\$\{iu\.prompt\}\\n\$\{BLOK_DLUGIE_KOMENDY\}\$\{BLOK_HIERARCHIA_ZRODEL\}\$\{BLOK_PYTANIE_BLOKERA\}`/)
-  assert.equal(EXECUTE.split('agent(promptIU(iu)').length - 1, 2, 'oba wywolania builderow ida przez promptIU')
+  // Kazdy builder (sam w fali i w fali z innymi) dostaje prompt przez promptIU, wiec blok nie zalezy od plannera ani pliku roli stacku.
+  assert.match(EXECUTE, /const promptIU = \(iu, fala, pozniejsze, pierwszy\) => `\$\{iu\.prompt\}\\n\$\{blokFali\(iu, fala\)\}[^`]*\$\{BLOK_DLUGIE_KOMENDY\}[^`]*\$\{BLOK_HIERARCHIA_ZRODEL\}\$\{BLOK_PYTANIE_BLOKERA\}`/)
+  assert.equal(EXECUTE.split('agent(promptIU(iu, fala, pozniejsze, pierwszy)').length - 1, 1, 'jedno wywolanie buildera, przez promptIU')
+  assert.equal(EXECUTE.split('label: `build:${iu.id}').length - 1, 1, 'builder nie startuje poza funkcja buduj')
   assert.match(EXECUTE, /pytanie: \{ type: \['string', 'null'\], description: 'wypelnione gdy status=blocked; po polsku, prostym jezykiem/)
   // Porazka domkniecia tez trafia do powodu STOP-u.
   assert.match(EXECUTE, /problem: \{ type: \['string', 'null'\], description: 'null przy completed; inaczej po polsku, prostym jezykiem/)
@@ -150,7 +151,7 @@ test('execute → autopilot → review: decyzje builderow z prefiksem IU, zapis 
   assert.doesNotMatch(EXECUTE, /return wynikPrzerwanego\(\{\n {4}fazaNumer: faza,\n {4}decyzjeAutopilota,/)
   // Pelne domkniecie dostaje dotychczasowa liste (wszyscy poza blocked).
   assert.match(EXECUTE, /ukonczoneWczesniej, decyzjeAutopilota\) \+ punktZapisuStanu/)
-  assert.match(EXECUTE, /return wynikDomkniecia\(wynik, faza, buildResults, bazaWyniku, decyzjeAutopilota\)/)
+  assert.match(EXECUTE, /return wynikDomkniecia\(wynik, faza, buildResults, bazaWyniku, decyzjeAutopilota, uwagiExecute\)/)
   const autopilot = readFileSync(resolve(KATALOG, '../dev-autopilot-wf.js'), 'utf8')
   const poExecute = autopilot.slice(autopilot.indexOf("const exec = await workflow('dev-docs-execute-wf'"))
   const zapis = poExecute.indexOf("await zapiszDecyzje(numerFazy, 'autopilot', exec && Array.isArray(exec.decyzjeAutopilota) ? exec.decyzjeAutopilota : [])")

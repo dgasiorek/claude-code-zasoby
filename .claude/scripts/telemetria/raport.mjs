@@ -9,9 +9,12 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { PROG_CTX_START_SKILLA, anomalie, czyPipeline, efortPerKlasa, findingiPerOs, jakoscBota, kontekstPerKlasa, kosztPerEtap, kwantyl, niezawodnosc, skillePerNazwa, skilleZOdziedziczonymKontekstem, ucieczkiBota } from './raport-sekcje.mjs'
+import { zAktualnymCennikiem } from './cennik.mjs'
+import { MIN_KRYTYCZNYCH_DO_WYNIKU, OCENIACZ, PROG_KODU_SESJI, TYP_POMIARU, anomalie, czyPipeline, efortPerKlasa, findingiPerOs, jakoscBota, kodWPlanowaniu, kontekstPerKlasa, kosztOceniacza, kosztPerEtap, kwantyl, niezawodnosc, pomiaryPominiec, skillePerNazwa, skutecznoscRecenzentow, skilleZOdziedziczonymKontekstem, ucieczkiBota, zatrzymaniaPerSkill } from './raport-sekcje.mjs'
 import { otwarteTrafienia, plikKluczy } from './klucze.mjs'
+import { miaryZmian } from './raport-miary.mjs'
 import { zbierzWszystko } from './zbieranie.mjs'
+import { LIMIT_CZEKANIA_S } from './zatrzymania.mjs'
 import { PLIK_BLEDOW, PLIK_DANYCH, odczytajRekordy } from './zapis.mjs'
 import { KATALOG_PROJEKTOW } from './zrodla.mjs'
 
@@ -37,7 +40,7 @@ const CELE_CTX = 'cele po It. 3a: mechaniczny ~9–10k, orkiestracyjny/sceptyk/n
 if (!op['bez-skanu']) {
   zbierzWszystko({ projekty: op.projekty, plik: op.plik, bledy: op.bledy, terazMs: Date.now(), szybko: false, sesjeWToku: new Set(), pominSesje: new Set() })
 }
-const wszystkie = [...odczytajRekordy(op.plik).ostatnie.values()]
+const wszystkie = [...odczytajRekordy(op.plik).ostatnie.values()].map(zAktualnymCennikiem)
 /** @param {Record<string, unknown>} r */
 const wOkresie = (r) => typeof r.start === 'string' && r.start >= OD && r.start < DO_WYL && (!op.projekt || r.projekt === op.projekt)
 // Przynaleznosc do pipeline'u po workflowie runu (z calej historii — run moze zaczac sie przed okresem, a jego agenci w nim).
@@ -55,10 +58,13 @@ const skille = wszystkie.filter((r) => r.typ === 'skill' && wOkresie(r))
 const k = (x) => (x === null ? '—' : `${Math.round(x / 1000)}k`)
 /** @param {number} x */
 const m = (x) => `${(x / 1e6).toFixed(1)} M`
+/** @param {number | null} s */
+const czas = (s) => (s === null ? '—' : s < 60 ? `${s} s` : `${Math.round(s / 60)} min`)
+const LIMIT_PYTANIA = czas(LIMIT_CZEKANIA_S)
 
 const out = [`Raport telemetrii pipeline'u dev-* — ${op.od} … ${op.do}${op.projekt ? ` — projekt ${op.projekt}` : ''} (wygenerowano ${new Date().toISOString()})`]
 const koszt = kosztPerEtap(agenci)
-out.push('', '1. Koszt (jednostki wzgledne: in 1, cache write 1,25, cache read 0,1, out 5)')
+out.push('', '1. Koszt (jednostka = token wejscia Opusa 5.6; Opus: cache write 1,25, cache read 0,05, out 5; inne modele wg ceny)')
 out.push(`   razem ${m(koszt.razem)}; agentow: ${agenci.length}; runow: ${runy.length}; faz: ${fazy.length}; poza etapami fazy ${m(koszt.poza_etapami)}`)
 for (const [etap, v] of Object.entries(koszt.etapy).sort((a, b) => b[1].jedn - a[1].jedn)) out.push(`   ${etap.padEnd(17)} ${m(v.jedn).padStart(9)}  ${v.udzial}%`)
 const perProjekt = Map.groupBy(agenci, (a) => String(a.projekt))
@@ -84,6 +90,18 @@ out.push('   uwagi bota (unikalne watki per zadanie): ' + (bot.map(opisBota).joi
 out.push('   ucieczki do bota (skad watek: review fazy go mial / kod fixa / tura PR / smoke / nowy; w nawiasie P1/P2):')
 for (const u of ucieczkiBota(runy)) out.push(`     ${u.zadanie}: ${u.watki} watkow — ${u.kubelki.map((k) => `${k.kubelek} ${k.razem} (${k.p1p2})`).join(', ')}`)
 
+const sk = skutecznoscRecenzentow(fazy, runy)
+/** @param {number} x @param {number} z */
+const proc = (x, z) => (z ? `${Math.round((x / z) * 100)}%` : '—')
+out.push('   skutecznosc recenzentow per os (P1/P2: zgloszone; obronione przed sceptykiem; naprawione przez fix; bledy przepuszczone do bota):')
+for (const w of sk.osie) {
+  out.push(`     ${w.os.padEnd(16)} zgloszone ${w.zgloszone}, obronione ${w.obronione} (${proc(w.obronione, w.zgloszone)}, obnizone ${w.obnizone}), obalone ${w.obalone}`
+    + `, naprawione ${w.naprawione}/${w.do_naprawy}, przepuszczone do bota ${w.przepuszczone}, wrocily po fixie ${w.wrocily}`
+    + ` (faz z danymi review ${w.fazy_z_danymi}, z fixem ${w.fazy_z_fixem})`)
+}
+if (!sk.osie.length) out.push('     brak danych (fazy sprzed punktu 6)')
+out.push(`   sceptyk: obalil ${sk.sceptyk.obalone} zarzutow, z nich bot zglosil pozniej ${sk.sceptyk.obalone_u_bota}`)
+
 const nz = niezawodnosc(runy)
 out.push('', '5. Niezawodnosc')
 for (const [wf, s] of Object.entries(nz.statusy)) out.push(`   ${wf.padEnd(20)} ${Object.entries(s).map(([st, n]) => `${st} ${n}`).join(', ')}`)
@@ -91,8 +109,17 @@ out.push('   STOP per kategoria: ' + (Object.entries(nz.stopy).sort((a, b) => b[
 
 out.push('', '6. Skille w sesji glownej (pelny koszt = wlasny + subagenci; epizody zamkniete)')
 for (const s of skillePerNazwa(skille).slice(0, 15)) out.push(`   ${s.skill.padEnd(24)} n=${s.n}  pelny p50 ${k(s.pelny_p50)}  wiadomosci operatora p50 ${s.wiadomosci_p50 ?? '—'}`)
-for (const s of skilleZOdziedziczonymKontekstem(skille).slice(-10)) {
-  out.push(`   UWAGA: ${s.skill} ${String(s.start).slice(0, 16)} sesja ${String(s.sesja).slice(0, 8)} — kontekst na starcie ${k(Number(s.ctx_start))} > ${k(PROG_CTX_START_SKILLA)}: skill w sesji z poprzednia praca, /clear przed nim`)
+for (const z of zatrzymaniaPerSkill(skille)) {
+  out.push(`   ${z.skill} — zatrzymania operatora na epizod p50 ${z.zatrzymania_p50 ?? '—'}, czekanie p50 ${czas(z.czekanie_p50_s)} (najwyżej ${LIMIT_PYTANIA} na pytanie; bez tego limitu ${czas(z.czekanie_surowe_p50_s)}; epizodów ${z.n}, zatrzymań ${z.razem}); najczęściej: ${z.kategorie.map(([kat, n]) => `${kat} ${n}`).join(', ')}`)
+}
+const ocena = kosztOceniacza(skille)
+if (ocena) out.push(`   dev-smoke — ${OCENIACZ} na epizod: wywołania p50 ${ocena.wywolania_p50 ?? '—'}, koszt p50 ${k(ocena.koszt_p50)} (epizodów z oceną ${ocena.n}, ze znanym kosztem ${ocena.z_kosztem})`)
+for (const e of kodWPlanowaniu(skille).slice(-10)) {
+  const udzial = `${Math.round(e.udzial * 100)}% odczytu agenta badawczego`
+  out.push(`   ${e.ponadProg ? 'UWAGA: ' : ''}dev-plan ${e.start.slice(0, 16)} sesja ${e.sesja.slice(0, 8)} — szczyt kontekstu ${k(e.ctxMax)}, kod czytany przez sesje ${k(e.kodSesji)} zn. (${udzial})${e.ponadProg ? ` > ${PROG_KODU_SESJI * 100}%: kod czytaja agenci, nie sesja (dev-plan 1.1)` : ''}`)
+}
+for (const { rekord: s, czysty } of skilleZOdziedziczonymKontekstem(skille, wszystkie.filter((r) => r.typ === 'skill')).slice(-10)) {
+  out.push(`   UWAGA: ${s.skill} ${String(s.start).slice(0, 16)} sesja ${String(s.sesja).slice(0, 8)} — kontekst na starcie ${k(Number(s.ctx_start))}, czysty start ${k(czysty)}: skill w sesji z poprzednia praca, /clear przed nim`)
 }
 
 out.push('', '7. Anomalie (agent > 2× mediany swojej roli), top 10')
@@ -103,6 +130,17 @@ const klucze = otwarteTrafienia(plikKluczy(op.plik)).filter((t) => !op.projekt |
 out.push('', '8. Wzorce kluczy w transkryptach runow, niepotwierdzone (po rotacji klucza: klucze.mjs --potwierdz <run>)')
 for (const t of klucze) out.push(`   ${t.run} ${t.projekt ?? '—'}: ${t.wzorzec}, plikow ${t.pliki.length}, trafien ${t.trafien}`)
 if (!klucze.length) out.push('   brak')
+
+const pomiary = pomiaryPominiec(wszystkie.filter((r) => r.typ === TYP_POMIARU && wOkresie(r)))
+out.push('', '9. Pomiar pominięć oceny wyglądu (wykryte / potwierdzone na stronie celowo podłożone usterki)')
+for (const p of pomiary) {
+  out.push(`   ${p.data} ${p.projekt} ${p.zadanie}: krytyczne ${p.krytyczne}, drobne ${p.drobne}${p.rozstrzyga ? '' : ` — pomiar nie rozstrzyga (potrzeba ${MIN_KRYTYCZNYCH_DO_WYNIKU} potwierdzonych krytycznych)`}; pominięte: ${p.pominiete.join(', ') || 'brak'}`)
+}
+if (!pomiary.length) out.push('   brak')
+
+// Lista wdrozen 2026-12-21: czy zmiany szablonu daja to, po co powstaly. Opis miar: raport-miary.mjs.
+out.push('', '10. Miary zmian szablonu z 21.12.2026 (fazy przed i po zmianach w tym samym okresie)')
+out.push(...miaryZmian(fazy, skille, Date.now(), wszystkie.filter((r) => r.typ === 'agent' && idRunow.has(r.run))))
 
 const perRola = [...Map.groupBy(agenci, (a) => `${a.rola}|${a.klasa_roli}`)].map(([klucz, l]) => {
   const [rola, klasa] = klucz.split('|')

@@ -38,6 +38,8 @@ Całość jest zestrojona pod stack **React 19 + TypeScript + Supabase + Vite + 
 2. **`/dev-prep`** *(opcjonalny)* - lista tego, co musisz dostarczyć Ty: decyzje, konta i sekrety, treści, makiety.
 3. **`/dev-plan`** - plan techniczny w fazach, przegląd spójności planu (sprzeczności wychodzą jako pytania do Ciebie,
    zanim ruszy budowanie), branch `feature/<nazwa>`, zadanie w `docs/active/` i bramka gotowości.
+   Zadanie ponad 6 faz albo 24 jednostki proponuje podzielić na dwa. Gdy plan jest duży albo sesja ma już zajętą połowę
+   pamięci, kończy się wiadomością do wklejenia w nowej sesji, która robi przegląd i resztę kroków.
    Na końcu dostajesz gotowe polecenie autopilota. Autopilot nie ruszy z nowym zadaniem bez aktualnego przeglądu spójności.
 4. **`dev-autopilot-wf`** - wykonuje fazy jedna po drugiej: implementacja, review, naprawa. Start to osobna wiadomość
    z samym poleceniem (np. `/dev-autopilot-wf docs/active/<zadanie>`): wiadomość startową dostaje każdy agent runu, więc
@@ -65,40 +67,71 @@ Wszystko instalujesz **w projekcie**, nie globalnie na koncie, więc inne Twoje 
    claude plugin install figma@claude-plugins-official --scope project
    ```
    `figma` czyta makiety (bez makiet niepotrzebny), `dev-browser` to przeglądarka do Twojej ręcznej pracy z Claude.
-3. Włącz **Dynamic Workflows**: `/config` → *Dynamic workflows* = `true`. To ustawienie konta, projekt nie włączy go za Ciebie.
-   Bez tego `dev-autopilot-wf` nie istnieje.
+3. **Dynamic Workflows** włącza szablon (`"enableWorkflows": true` w `.claude/settings.json`), także na planie Pro, gdzie domyślnie są
+   wyłączone. Bez nich `dev-autopilot-wf` nie istnieje. Gdy doctor pokazuje przy nich `BRAK`, podaje plik i wpis do poprawy.
+   Na planie Pro licz się z limitem użycia: autopilot uruchamia wielu agentów, więc zacznij od małego zadania.
 4. Sprawdź projekt doctorem:
    ```bash
    bash .claude/scripts/doctor/doctor.sh
    ```
    `WYNIK: OK` = można startować. `BRAK` = doinstaluj to, co pokazuje kolumna „Instalacja”, i uruchom ponownie.
    Projekt z vitest/jest nie może zbierać testów z `.claude/**` - doctor poda gotowy wpis `exclude`.
+   Ile pamięci zajmuje start sesji i co ją zajmuje, pokazuje `node .claude/scripts/telemetria/sklad-startu.mjs`
+   (uruchom w katalogu projektu po pierwszej odpowiedzi w nowej sesji).
 5. Otwórz **nową** sesję Claude Code i wpisz `/dev-brainstorm` albo `/dev-plan`.
 
 Aktualizacja szablonu w projekcie: `/sync-template` (zaciąga zmiany z tego repo, nadpisywane pliki trafiają do `.claude/.backups/`).
 Po niej zacznij nową sesję - skille i instrukcje wczytują się na starcie. Gdy aktualizacja zmienia sam skrypt synchronizacji
 (raport wymienia `sync-template.sh`), uruchom `/sync-template` drugi raz: pierwszy bieg idzie jeszcze starym skryptem z projektu.
 
+### Windows
+
+Szablon działa w **Git Bash** z pakietu [Git for Windows](https://git-scm.com/downloads/win); Claude Code używa go wtedy jako powłoki.
+
+1. Otwórz PowerShell i wklej:
+   ```powershell
+   winget install --id Git.Git -e
+   winget install --id OpenJS.NodeJS.LTS -e
+   winget install --id GitHub.cli -e
+   ```
+2. Zamknij PowerShell, żeby system zobaczył nowe programy. Otwórz **Git Bash** z menu Start i wklej:
+   ```bash
+   gh auth login
+   npm install -g agent-browser
+   agent-browser install
+   ```
+3. Tylko gdy projekt ma bazę Supabase: w PowerShell zainstaluj [Scoop](https://scoop.sh), a nim Supabase CLI i `psql`:
+   ```powershell
+   Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+   Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+   scoop bucket add supabase https://github.com/supabase/scoop-bucket.git
+   scoop install supabase postgresql
+   ```
+4. Zamknij i otwórz Claude Code, żeby widział nowe narzędzia.
+
+Pozostałe komendy z tego README (`bash …`, `cp …`) uruchamiaj w Git Bash albo poproś o to Claude.
+
 ## Wymagania
 
 Doctor sprawdza listę pod Twój projekt: narzędzie warunkowe tylko wtedy, gdy projekt go używa. **BRAK** blokuje start
 autopilota, **UWAGA** nie blokuje.
 
-| Element | Kiedy | Instalacja (macOS) |
-|---|---|---|
-| git, node ≥ 22, gh (zalogowany) | zawsze | `brew install git node gh && gh auth login` |
-| menedżer pakietów z lockfile | jest lockfile | np. `npm install -g pnpm` |
-| supabase CLI | jest katalog `supabase/` | `brew install supabase/tap/supabase` |
-| agent-browser (globalnie) | plan ma scenariusze `[E2E]` | `npm install -g agent-browser && agent-browser install` |
-| jq | hook projektu go woła | `brew install jq` |
-| Dynamic Workflows | zawsze | `/config` → Dynamic workflows: `true` |
-| CodeRabbit (aplikacja GitHub) | opcjonalnie: bot recenzji PR dla `/dev-pr` | `/coderabbit-setup`; bez bota `/dev-pr --bez-bota` (wybór zapisuje się w `.claude/projekt.json`) |
+| Element | Kiedy | macOS | Windows |
+|---|---|---|---|
+| git, node ≥ 22, gh (zalogowany) | zawsze | `brew install git node gh && gh auth login` | `winget install` jak wyżej, potem `gh auth login` |
+| menedżer pakietów z lockfile | jest lockfile | np. `npm install -g pnpm` | tak samo |
+| supabase CLI | jest katalog `supabase/` | `brew install supabase/tap/supabase` | `scoop install supabase` (najpierw `scoop bucket add` jak wyżej) |
+| agent-browser (globalnie) | plan ma scenariusze `[E2E]` | `npm install -g agent-browser && agent-browser install` | te same komendy w Git Bash |
+| jq | hook projektu go woła | `brew install jq` | `winget install --id jqlang.jq -e` |
+| psql | testy E2E z seedami bazy | `brew install libpq` | `scoop install postgresql` |
+| Dynamic Workflows | zawsze | włącza szablon (`enableWorkflows` w `.claude/settings.json`) | tak samo |
+| CodeRabbit (aplikacja GitHub) | opcjonalnie: bot recenzji PR dla `/dev-pr` | `/coderabbit-setup`; bez bota `/dev-pr --bez-bota` (wybór zapisuje się w `.claude/projekt.json`) | tak samo |
 
 ## Bramki domknięcia
 
 Każda faza kończy się skryptem bramek zamiast agenta, który „gra lintera”: tsc, ESLint, knip, size-limit, niezmienność
-migracji, testy usunięte w fazie i Stryker na zmienionych liniach. Bramka bez narzędzia w projekcie nie blokuje, więc
-działa tylko to, co zainstalujesz. W nowym projekcie, od pierwszego commita:
+migracji, polskie znaki w tekstach interfejsu, testy usunięte w fazie i Stryker na zmienionych liniach. Bramka bez narzędzia
+w projekcie nie blokuje, więc działa tylko to, co zainstalujesz. W nowym projekcie, od pierwszego commita:
 
 ```bash
 cp .claude/templates/bramki/eslint.config.szablon.ts eslint.config.ts
@@ -109,6 +142,27 @@ echo '.stryker-tmp/' >> .gitignore
 
 TypeScript musi być < 6.1 (lista instaluje 5.9.3), bo reguły typowane ESLint i Stryker nie działają z TS 7. W istniejącym
 projekcie ESLint wprowadzaj osobnym zadaniem sprzątającym.
+
+## Sprawdziany poza bramkami
+
+- **CI na każdym PR-ze** (`.claude/templates/ci/`): typecheck, lint, testy, build i bramki domknięcia na zmianach PR-a,
+  niezależnie od tego, co zrobił agent. Kopiujesz plik raz do `.github/workflows/` i włączasz ochronę gałęzi `main`
+  wymagającą zielonego checka `sprawdzenie` (bez wymaganej akceptacji). Kroki: [`.claude/templates/ci/README.md`](.claude/templates/ci/README.md).
+- **Test przed poprawką**: przy P1 oraz P2 z osi poprawności i bezpieczeństwa fix najpierw pisze test, który pada na kodzie
+  sprzed poprawki. Kontrola fixa to sprawdza, a podsumowanie zadania podaje, ile napraw ma taki dowód.
+- **Blokada plików, które oceniają pracę** (hook `blokady-bramek`): Claude nie zmienia hooków, ustawień `.claude/`,
+  workflowów, skryptów bramek ani istniejących konfiguracji ESLint, Strykera, knipa i size-limit, także przez Bash.
+  Zmianę robisz sam albo przez `/sync-template`. Na jedną sesję wyłączysz blokadę zmienną `CLAUDE_BLOKADY_BRAMEK=wylaczone`.
+  W repo szablonu hook się nie włącza.
+- **Testy na koniec odpowiedzi** (hook `stop-testy`): po każdej odpowiedzi z kodem biegną testy powiązane ze zmienionymi
+  plikami (do 90 s, poza autopilotem). Tryb ustawiasz w `.claude/projekt.json`, kluczem `"testyNaKoniec"`:
+  `"obserwacja"` (domyślnie, tylko zapis wyniku), `"blokada"` (czerwony test każe Claude'owi naprawić, najwyżej 3 razy)
+  albo `"wylaczone"`. Po dwóch tygodniach obserwacji sprawdź wyniki: `node .claude/hooks/stop-testy.mjs --podsumowanie`.
+- **Linia `Sprawdzono:` w commicie**: każdy commit z kodem mówi, co uruchomiono i z jakim wynikiem, albo `Sprawdzono: nie (powód)`.
+  `/dev-pr` wypisuje commity z kodem bez tej linii albo z „nie” w opisie PR i w raporcie (skrypt `.claude/scripts/pr/niesprawdzone.mjs`).
+- **Testy niestabilne**: test, który w autopilocie padł w pełnym zestawie i przeszedł w izolacji, trafia do telemetrii.
+  Gdy ten sam plik zrobi tak w dwóch różnych runach, podsumowanie zadania i następne kroki podają go do naprawy przyczyny.
+  Lista z całej historii projektu: `node .claude/scripts/telemetria/niestabilne.mjs`.
 
 ## Testy E2E (opcjonalne)
 
@@ -130,7 +184,7 @@ nie da się wykonać w trakcie runu, trafia do Twojej listy ręcznego sprawdzeni
 | `.claude/workflows/` | orkiestratory `-wf` w JS: autopilot, execute, review, compound, complete, PR |
 | `.claude/scripts/` | logika deterministyczna z testami: doctor, bramki, plan, dossier review, E2E, wiedza, telemetria |
 | `.claude/rules/coding-rules.md` | reguły kodu ładowane przy pracy z plikami kodu i SQL |
-| `.claude/hooks/` | m.in. blokada wypisywania wartości z `.env*` i zbieranie telemetrii po runie |
+| `.claude/hooks/` | m.in. blokada wypisywania wartości z `.env*`, blokada plików oceniających pracę, testy na koniec odpowiedzi, ostrzeżenie sesji przy 50%, 65% i 80% zajętego kontekstu i zbieranie telemetrii po runie |
 
 W projekcie pipeline prowadzi `docs/`: `plans/` (plany), `active/` i `completed/` (zadania), `operator/` (listy dla
 człowieka), `solutions/` i `learned-patterns.md` (wiedza), `CONCEPTS.md` (słownik domenowy).
@@ -139,7 +193,9 @@ człowieka), `solutions/` i `learned-patterns.md` (wiedza), `CONCEPTS.md` (słow
 
 - **Branch ustawiasz przed autopilotem** - workflow nie przełącza gałęzi (robi to `/dev-plan`).
 - **Po STOP-ie bramki** (środowisko E2E, nieudana poprawka) i Twojej naprawie: **nowy run z tymi samymi `args`, bez `resumeFromRunId`**.
-  `resumeFromRunId` tylko po awarii runu, też z tymi samymi `args`. Stan faz i tak wznawia się z `.autopilot-state.json`.
+  Stan faz i tak wznawia się z `.autopilot-state.json`.
+- **Po limicie konta albo awarii runu**: po odnowieniu limitu wznów ten sam run w tej samej sesji (`resumeFromRunId`, te same `args`).
+  Ukończeni agenci wracają z zapisu. W innej sesji albo po ręcznych zmianach w plikach: nowy run.
 - **Raport telemetrii** zapisuj poza repo projektu (`--wyj`): niezacommitowane pliki zatrzymują następny start autopilota.
 - **Konektory claude.ai** profil wyłącza tylko w terminalowym `claude`; w aplikacji desktop wyłącz je w menu konektorów sesji.
 

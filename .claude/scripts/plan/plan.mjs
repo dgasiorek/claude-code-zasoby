@@ -18,7 +18,8 @@
 //   plan.mjs blokery <docs/active/zadanie>         nieodhaczone blokery checklisty z faza, ktora wstrzymuja (bootstrap autopilota;
 //                                                  pozycje startu = faza 1)
 //   plan.mjs spojnosc <plan.md> [--zapisz --fazy <1,2,…> --otwarte <N> [--bez-czytania <3,…>]]
-//                                                  stan przegladu spojnosci planu (odcisk bez stanu checkboxow); z --zapisz
+//                                                  stan przegladu spojnosci planu (odcisk bez stanu checkboxow) i stanFaz: tura
+//                                                  i stan czytania kazdej fazy (nieczytana, czysta, czytana, zmieniona); z --zapisz
 //                                                  zapis docs/plans/<plan>.spojnosc.json po przegladzie agentem spojnosc-planu;
 //                                                  --otwarte 0 wymaga czystego czytania kazdej fazy zgodnego z jej obecna trescia,
 //                                                  --bez-czytania = fazy zamykane bez czytania po limicie tur (bramka
@@ -37,13 +38,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { isAbsolute, join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import { zUkosnikami } from '../system/platforma.mjs'
 import { liczLinieKodu, podsumowanieBudzetu } from './budzet-pliku.mjs'
 import { rozmiarPlanu } from './czesci-pr.mjs'
 import { blokeryZadania, gotowosc } from './gotowosc.mjs'
 import { blokDesignerski } from './makiety.mjs'
 import { odswiezZadanie } from './odswiez.mjs'
 import { parsujPlan } from './plan-techniczny.mjs'
-import { oznaczCzysta, roznicaFazy, stanPrzegladu, zapiszCzytanie, zapiszPrzeglad } from './spojnosc.mjs'
+import { oznaczCzysta, roznicaFazy, stanFaz, stanPrzegladu, zapiszCzytanie, zapiszPrzeglad } from './spojnosc.mjs'
 import { sprawdzPlan } from './walidacja-planu.mjs'
 import { zadanieZPlanu } from './zadanie.mjs'
 
@@ -101,7 +103,7 @@ function odmowaZapisu(katalog, nadpisz) {
 
 /** @param {string} projekt @param {string} sciezka @returns {string} sciezka planu wzgledem projektu */
 function planWzgledny(projekt, sciezka) {
-  const wzgledna = isAbsolute(sciezka) ? relative(projekt, sciezka) : sciezka
+  const wzgledna = zUkosnikami(isAbsolute(sciezka) ? relative(projekt, sciezka) : sciezka)
   if (!existsSync(join(projekt, wzgledna))) zleArgumenty(`nie ma pliku planu ${sciezka}`)
   return wzgledna
 }
@@ -162,7 +164,7 @@ function wykonaj(positionals, values) {
       if (!zapis.ok) zakoncz({ ok: false, bledy: zapis.bledy }, false)
     }
     const stan = stanPrzegladu(projekt, planRel, fazyPlanu)
-    zakoncz(stan, stan.ok)
+    zakoncz({ ...stan, stanFaz: stanFaz(projekt, planRel, fazyPlanu) }, stan.ok)
   }
   if (polecenie === 'designerski') {
     if (!values.iu) zleArgumenty('designerski wymaga --iu <IU-N>')

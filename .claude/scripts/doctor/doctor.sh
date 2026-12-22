@@ -33,11 +33,37 @@ fi
 [[ -d "$PROJEKT" ]] || { echo "BŁĄD: $PROJEKT nie jest katalogiem." >&2; exit 2; }
 
 KATALOG_DOCTORA="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Komenda instalacji dla systemu: Windows (Git Bash) nie ma brew. DOCTOR_OSTYPE podmienia system w testach.
+case "${DOCTOR_OSTYPE:-$OSTYPE}" in
+  msys*|cygwin*|win32*) WINDOWS=1 ;;
+  *) WINDOWS=0 ;;
+esac
+instalacja() {
+  if [[ "$WINDOWS" -eq 0 ]]; then
+    case "$1" in
+      supabase) echo "brew install supabase/tap/supabase" ;;
+      docker) echo "brew install --cask docker" ;;
+      *) echo "brew install $1" ;;
+    esac
+    return
+  fi
+  case "$1" in
+    git) echo "winget install --id Git.Git -e" ;;
+    node) echo "winget install --id OpenJS.NodeJS.LTS -e" ;;
+    gh) echo "winget install --id GitHub.cli -e" ;;
+    jq) echo "winget install --id jqlang.jq -e" ;;
+    docker) echo "winget install --id Docker.DockerDesktop -e" ;;
+    supabase) echo "zainstaluj Scoop (https://scoop.sh) && scoop bucket add supabase https://github.com/supabase/scoop-bucket.git && scoop install supabase" ;;
+  esac
+}
 BRAKI=""
 UWAGI=0
 
 # wiersz <element> <stan> <szczegół> <instalacja>
 wiersz() {
+  # PowerShell 5.1 nie zna `&&`: na Windows komendy osobno.
+  if [[ "$WINDOWS" -eq 1 ]]; then set -- "$1" "$2" "$3" "${4// && /, potem: }"; fi
   printf '| %s | %s | %s | %s |\n' "$1" "$2" "$3" "$4"
   case "$2" in
     BRAK) BRAKI="${BRAKI:+$BRAKI, }$1" ;;
@@ -69,11 +95,43 @@ narzedzie() {
 
 sprawdz_gh() {
   if ! command -v gh >/dev/null 2>&1; then
-    wiersz gh BRAK "brak w PATH" "brew install gh && gh auth login"
+    wiersz gh BRAK "brak w PATH" "$(instalacja gh) && gh auth login"
   elif gh auth status >/dev/null 2>&1; then
     wiersz gh OK "$(wersja gh --version) — zalogowany" "—"
   else
     wiersz gh BRAK "$(wersja gh --version) — niezalogowany" "gh auth login"
+  fi
+}
+
+# Minimalna wersja Claude Code (audyt pod Opus 5.6): 2.1.353 potrafi zgłosić sukces agenta uciętego przez filtr treści,
+# a przed 2.1.286 workflow przerywał agenta po krótkiej ciszy. Starsza wersja to UWAGA: run rusza, tylko mniej pewnie.
+MIN_CLAUDE="2.1.354"
+
+# numer_wersji <a.b.c> — liczba do porównania wersji.
+numer_wersji() {
+  local a b c
+  IFS=. read -r a b c <<< "$1"
+  echo $((10#$a * 100000000 + 10#$b * 10000 + 10#$c))
+}
+
+# AI_AGENT podaje wersję działającej sesji (claude-code_2-1-354_agent); aplikacja desktopowa i sesja otwarta przed aktualizacją
+# mają inną niż `claude` z PATH. Bez tej zmiennej (terminal operatora) liczy się `claude --version`.
+sprawdz_claude() {
+  local wzor_sesji='^claude-code_([0-9]+)-([0-9]+)-([0-9]+)' wzor='([0-9]+\.[0-9]+\.[0-9]+)' obecna zrodlo
+  if [[ "${AI_AGENT:-}" =~ $wzor_sesji ]]; then
+    obecna="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+    zrodlo="ta sesja"
+  elif [[ "$(command -v claude >/dev/null 2>&1 && wersja claude --version)" =~ $wzor ]]; then
+    obecna="${BASH_REMATCH[1]}"
+    zrodlo="claude z PATH"
+  else
+    wiersz "Claude Code" UWAGA "nie odczytano wersji (minimum $MIN_CLAUDE)" "sprawdź: claude --version"
+    return
+  fi
+  if [[ "$(numer_wersji "$obecna")" -ge "$(numer_wersji "$MIN_CLAUDE")" ]]; then
+    wiersz "Claude Code" OK "$obecna ($zrodlo)" "—"
+  else
+    wiersz "Claude Code" UWAGA "$obecna ($zrodlo), minimum $MIN_CLAUDE" "claude update (aplikacja desktopowa: zaktualizuj aplikację), potem nowa sesja"
   fi
 }
 
@@ -92,7 +150,7 @@ sprawdz_menedzera() {
     pnpm-lock.yaml) menedzer=pnpm; instalacja="npm install -g pnpm" ;;
     yarn.lock) menedzer=yarn; instalacja="npm install -g yarn" ;;
     bun.lock|bun.lockb) menedzer=bun; instalacja="npm install -g bun" ;;
-    package-lock.json) menedzer=npm; instalacja="brew install node" ;;
+    package-lock.json) menedzer=npm; instalacja="$(instalacja node)" ;;
     *) nie_dotyczy "menedżer pakietów" "brak lockfile"; return ;;
   esac
   if command -v "$menedzer" >/dev/null 2>&1; then
@@ -107,7 +165,7 @@ sprawdz_menedzera() {
 sprawdz_narzedzie_jazdy() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "narzędzie jazdy E2E" UWAGA "nie sprawdzono (brak node)" "brew install node"
+    wiersz "narzędzie jazdy E2E" UWAGA "nie sprawdzono (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/narzedzie-jazdy.mjs" "$@" 2>&1)"; then
@@ -138,7 +196,7 @@ ma_dockerfile() {
 sprawdz_ustawienia() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "ustawienia Claude Code" UWAGA "nie sprawdzono pluginów i Dynamic Workflows (brak node)" "brew install node"
+    wiersz "ustawienia Claude Code" UWAGA "nie sprawdzono pluginów i Dynamic Workflows (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/ustawienia.mjs" "$PROJEKT" 2>&1)"; then
@@ -154,7 +212,7 @@ sprawdz_ustawienia() {
 sprawdz_bramki() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "bramki domknięcia" UWAGA "nie sprawdzono devDependencies bramek (brak node)" "brew install node"
+    wiersz "bramki domknięcia" UWAGA "nie sprawdzono devDependencies bramek (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/zaleznosci-bramek.mjs" "$PROJEKT" 2>&1)"; then
@@ -170,7 +228,7 @@ sprawdz_bramki() {
 sprawdz_runner() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "runner testów" UWAGA "nie sprawdzono configu vitest/jest (brak node)" "brew install node"
+    wiersz "runner testów" UWAGA "nie sprawdzono configu vitest/jest (brak node)" "$(instalacja node)"
     return
   fi
   # Ostrzeżenia node na stderr nie mogą rozbić wiersza TSV — wiersz to linia zaczynająca się od nazwy elementu.
@@ -187,7 +245,7 @@ sprawdz_runner() {
 sprawdz_zapis_hookow() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "zapis hooków" UWAGA "nie sprawdzono plików .claude/hooks/ (brak node)" "brew install node"
+    wiersz "zapis hooków" UWAGA "nie sprawdzono plików .claude/hooks/ (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/zapis-hookow.mjs" "$PROJEKT" 2>&1)"; then
@@ -204,7 +262,7 @@ sprawdz_zapis_hookow() {
 sprawdz_higiene() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "higiena projektu" UWAGA "nie sprawdzono (brak node)" "brew install node"
+    wiersz "higiena projektu" UWAGA "nie sprawdzono (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/higiena.mjs" "$PROJEKT" 2>&1)"; then
@@ -221,7 +279,7 @@ sprawdz_higiene() {
 sprawdz_advisors() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "advisors (baza e2e)" UWAGA "nie sprawdzono tokenu Supabase (brak node)" "brew install node"
+    wiersz "advisors (baza e2e)" UWAGA "nie sprawdzono tokenu Supabase (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/advisors.mjs" "$PROJEKT" 2>&1)"; then
@@ -236,7 +294,7 @@ sprawdz_advisors() {
 sprawdz_port_e2e() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "port E2E" UWAGA "nie sprawdzono portu z .env.e2e (brak node)" "brew install node"
+    wiersz "port E2E" UWAGA "nie sprawdzono portu z .env.e2e (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/port-e2e.mjs" "$PROJEKT" 2>&1)"; then
@@ -279,7 +337,7 @@ sprawdz_dopasowanie_stacku() {
 sprawdz_warstwe() {
   local wynik element stan szczegol instalacja
   if ! command -v node >/dev/null 2>&1; then
-    wiersz "warstwa stała ról" UWAGA "nie policzono poleceń plików ról (brak node)" "brew install node"
+    wiersz "warstwa stała ról" UWAGA "nie policzono poleceń plików ról (brak node)" "$(instalacja node)"
     return
   fi
   if ! wynik="$(node "$KATALOG_DOCTORA/warstwa-rol.mjs" "$PROJEKT" 2>&1)"; then
@@ -297,7 +355,7 @@ sprawdz_telemetrie() {
   if [[ -n "$(find "$dane" -mmin -1440 2>/dev/null)" ]]; then
     wiersz telemetria OK "ostatni zapis < 24 h" "—"
   elif ! command -v node >/dev/null 2>&1; then
-    wiersz telemetria UWAGA "brak zapisu z ostatniej doby, skan niemożliwy (brak node)" "brew install node"
+    wiersz telemetria UWAGA "brak zapisu z ostatniej doby, skan niemożliwy (brak node)" "$(instalacja node)"
   elif wynik="$(node "$zbierz" --skan 2>&1)"; then
     wiersz telemetria OK "brak zapisu z ostatniej doby — skan: ${wynik%% →*}" "—"
   else
@@ -324,13 +382,14 @@ echo "DOCTOR: $PROJEKT"
 echo
 echo "| Element | Stan | Wersja / szczegół | Instalacja |"
 echo "|---|---|---|---|"
-narzedzie git BRAK "brew install git"
+sprawdz_claude
+narzedzie git BRAK "$(instalacja git)"
 sprawdz_gh
-narzedzie node BRAK "brew install node"
+narzedzie node BRAK "$(instalacja node)"
 sprawdz_menedzera
-if ma_hook_z_jq; then narzedzie jq BRAK "brew install jq"; else nie_dotyczy jq "hooki projektu go nie wołają"; fi
+if ma_hook_z_jq; then narzedzie jq BRAK "$(instalacja jq)"; else nie_dotyczy jq "hooki projektu go nie wołają"; fi
 if [[ -d "$PROJEKT/supabase" ]]; then
-  narzedzie supabase BRAK "brew install supabase/tap/supabase"
+  narzedzie supabase BRAK "$(instalacja supabase)"
 else
   nie_dotyczy supabase "brak katalogu supabase/"
 fi
@@ -344,7 +403,7 @@ if ma_coolify; then
 else
   nie_dotyczy coolify "brak konfiguracji Coolify (CLAUDE.md, .env.example, .github/workflows/)"
 fi
-if ma_dockerfile; then narzedzie docker UWAGA "brew install --cask docker"; else nie_dotyczy docker "brak Dockerfile"; fi
+if ma_dockerfile; then narzedzie docker UWAGA "$(instalacja docker)"; else nie_dotyczy docker "brak Dockerfile"; fi
 sprawdz_ustawienia
 sprawdz_bramki
 sprawdz_runner

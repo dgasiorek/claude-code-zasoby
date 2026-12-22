@@ -18,6 +18,7 @@
     { "plik": ".claude/skills/ux-ui-guidelines/", "rodzaj": "usun", "iu": "IU-2.7", "powod": "wytyczne UX web; mobile dostaje ux-ui-guidelines-mobile" },
     { "plik": ".claude/skills/makieta/", "rodzaj": "usun", "iu": "IU-2.7", "powod": "makieta obok aplikacji w iframe (D2)" },
     { "plik": ".claude/scripts/makieta/", "rodzaj": "usun", "iu": "IU-2.7", "powod": "serwer i proxy makiety dla Vite (D2)" },
+    { "plik": ".claude/agents/oceniacz-wizualny.md", "rodzaj": "usun", "iu": "Etap 1", "powod": "rola oceny punktów wizualnych jeździ narzędziem przeglądarki web; w Expo ocenia operator" },
 
     { "plik": ".claude/agents/feature-builder-ui.md", "rodzaj": "podmiana", "iu": "IU-2.1", "powod": "builder UI React DOM; wariant RN na szkielecie web" },
     { "plik": ".claude/agents/feature-builder-ui-figma.md", "rodzaj": "podmiana", "iu": "IU-2.1", "powod": "wariant -figma buildera UI (D23)" },
@@ -43,7 +44,6 @@
     { "plik": ".claude/agents/best-practices-researcher.md", "rodzaj": "podmiana", "iu": "IU-2.9", "powod": "routing do skilli web; kopia Expo z testem porównania" },
     { "plik": ".claude/agents/framework-docs-researcher.md", "rodzaj": "podmiana", "iu": "IU-2.9", "powod": "stos web wpisany w agenta; kopia Expo z testem porównania" },
     { "plik": ".claude/agents/repo-research-analyst.md", "rodzaj": "podmiana", "iu": "IU-2.9", "powod": "przykłady plików i struktur web; kopia Expo z testem porównania" },
-    { "plik": ".claude/agents/web-research-specialist.md", "rodzaj": "podmiana", "iu": "IU-2.9", "powod": "przykład w opisie agenta; kopia Expo z testem porównania" },
 
     { "plik": ".claude/workflows/dev-docs-review-wf.js", "rodzaj": "staly", "slowa": ["agent-browser"], "linie": ["- Przegladarka albo czlowiek (URL, agent-browser"], "powod": "klasyfikator linii „Weryfikacja:” rozpoznaje narzędzia wszystkich stacków (obok symulator, emulator)" },
     { "plik": ".claude/workflows/dev-autopilot-wf.js", "rodzaj": "staly", "slowa": ["vite"], "linie": ["label: 'warmup:vitest'"], "powod": "etykieta agenta = klucz telemetrii (scripts/telemetria/faza.mjs) grupujący runy sprzed i po zmianie" },
@@ -53,7 +53,7 @@
     { "plik": ".claude/scripts/telemetria/run.mjs", "rodzaj": "staly", "slowa": ["agent-browser"], "linie": ["env-up|agent-browser"], "powod": "rozpoznawanie przyczyn porażek runów; wzorzec narzędzia Expo dochodzi obok" },
     { "plik": ".claude/scripts/telemetria/skill.mjs", "rodzaj": "staly", "slowa": ["agent-browser", "tailwind"], "powod": "rozpoznawanie nazw skilli w transkryptach" },
     { "plik": ".claude/skills/dev-plan/references/szablon-planu.md", "rodzaj": "podmiana", "iu": "IU-2.5", "powod": "przykładowy plan z komendami i ścieżkami web; mobile dostaje kopię z Maestro, jest i plikiem flow" },
-    { "plik": ".claude/skills/dev-plan/SKILL.md", "rodzaj": "staly", "slowa": ["vite"], "linie": ["(vitest, jest)"], "powod": "runner testów rozpoznawany w obu stackach" },
+    { "plik": ".claude/skills/dev-plan/references/przeglad-i-zadanie.md", "rodzaj": "staly", "slowa": ["vite"], "linie": ["(vitest, jest)"], "powod": "runner testów rozpoznawany w obu stackach" },
     { "plik": ".claude/skills/sync-template/SKILL.md", "rodzaj": "staly", "slowa": ["vite"], "linie": ["vitest albo jest"], "powod": "runner testów rozpoznawany w obu stackach" },
     { "plik": ".claude/skills/sync-template/scripts/sync-template.sh", "rodzaj": "staly", "slowa": ["vite"], "linie": ["vitest/jest"], "powod": "runner testów rozpoznawany w obu stackach" },
     { "plik": ".claude/scripts/doctor/doctor.sh", "rodzaj": "staly", "slowa": ["vite"], "linie": ["vitest/jest"], "powod": "runner testów rozpoznawany w obu stackach" },
@@ -62,6 +62,7 @@
     { "plik": ".claude/scripts/doctor/runner-testow.mjs", "rodzaj": "staly", "slowa": ["vite"], "powod": "rozpoznaje runner vitest albo jest i jego config" },
     { "plik": ".claude/scripts/dossier/profil.mjs", "rodzaj": "staly", "slowa": ["vite", "tailwind"], "powod": "profil stacku rozpoznaje paczki wielu stacków (także expo, react-native)" },
     { "plik": ".claude/scripts/bramki/", "rodzaj": "staly", "slowa": ["vite", "size-limit"], "powod": "bramki warunkowe: uruchamiają się tylko, gdy narzędzie jest w projekcie" },
+    { "plik": ".claude/hooks/blokady-bramek.mjs", "rodzaj": "staly", "slowa": ["size-limit"], "powod": "ochrona konfiguracji bramek tylko wtedy, gdy plik już jest w projekcie: wariant bez size-limit nie ma czego chronić" },
     { "plik": ".claude/scripts/e2e/srodowisko.mjs", "rodzaj": "staly", "slowa": ["vite", "port-dev"], "linie": ["// (Vite, port 5173, Supabase na sztywno)", "`E2E_START ... --port 5173`", "domyslnego E2E_URL na 5174"], "powod": "komentarze z historią (przed adapterem, P19)" },
     { "plik": ".claude/scripts/e2e/serwer.mjs", "rodzaj": "staly", "slowa": ["vite", "port-dev"], "linie": ["vibersi etap 2: zwykly `vite --port 5173`", "(vibersi: vite.config.ts z IU-1"], "powod": "komentarze z historią vibersi" },
     { "plik": ".claude/scripts/e2e/zrzuty.mjs", "rodzaj": "staly", "slowa": ["agent-browser"], "linie": ["Demon agent-browser rozwiazuje", "`cd <zadanie> && agent-browser"], "powod": "komentarze z historią vibersi" },

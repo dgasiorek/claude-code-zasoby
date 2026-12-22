@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 
 import { roznica } from '../odswiez.mjs'
 import { PROFIL } from '../../stack/profil.mjs'
+import { dopiszFazy, zRozmiaremZadania } from './fixtures/duzy-plan.mjs'
 
 const KATALOG = dirname(fileURLToPath(import.meta.url))
 const CLI = resolve(KATALOG, '../plan.mjs')
@@ -55,13 +56,14 @@ function cli(korzen, a) {
  * Repo z planem, wygenerowanym zadaniem i sladami przebiegu: faza 1 zbudowana, odhaczone pozycje IU-1, sekcja „Do poprawy”,
  * linia [E2E] IU-3 zmieniona przez testera na [Manual].
  * @param {import('node:test').TestContext} t
+ * @param {string} [plan]
  * @returns {string}
  */
-function repoZPrzebiegiem(t) {
+function repoZPrzebiegiem(t, plan = FIXTURE) {
   const korzen = mkdtempSync(join(tmpdir(), 'odswiez-'))
   t.after(() => rmSync(korzen, { recursive: true, force: true }))
   const pliki = {
-    [PLAN]: FIXTURE,
+    [PLAN]: plan,
     'docs/DESIGN.md': '#\n',
     'docs/brainstorms/2026-10-01-publikacja-ofert-requirements.md': '#\n',
     'docs/plans/publikacja-ofert-figma/SPEC.md': '#\n',
@@ -308,7 +310,8 @@ test('skill /dev-plan: zmiana planu po starcie idzie przez odswiez, stanu przebi
   assert.match(wznowienie, /przenosisz do pliku zadań przez `node \.claude\/scripts\/plan\/plan\.mjs odswiez docs\/active\/<zadanie>`: najpierw bez `--zapisz` \(lista zmian\), potem z `--zapisz`/)
   assert.match(wznowienie, /`--od <commit sprzed zmiany>`, gdy zmiana planu jest już w commicie/)
   assert.match(wznowienie, /`\.autopilot-state\.json` nie edytujesz ani ty, ani skrypt\./)
-  assert.match(skill, /odmowa z powodu przebiegu \(stan autopilota, raport review, odhaczone pozycje, wpisy dziennika\) → zmiana planu idzie przez `plan\.mjs odswiez` \(0\.1\)/)
+  const kroki = readFileSync(resolve(KATALOG, '../../../skills/dev-plan/references/przeglad-i-zadanie.md'), 'utf8')
+  assert.match(kroki, /odmowa z powodu przebiegu \(stan autopilota, raport review, odhaczone pozycje, wpisy dziennika\) → zmiana planu idzie przez `plan\.mjs odswiez` \(`SKILL\.md` 0\.1\)/)
 })
 
 test('generuj --nadpisz przy zadaniu z przebiegiem wskazuje odswiez; uzycie CLI wymienia polecenie', (t) => {
@@ -319,4 +322,19 @@ test('generuj --nadpisz przy zadaniu z przebiegiem wskazuje odswiez; uzycie CLI 
   const uzycie = spawnSync('node', [CLI, 'nieznane', 'x', '--projekt', korzen], { encoding: 'utf8' })
   assert.equal(uzycie.status, 2)
   assert.match(uzycie.stderr, /odswiez <docs\/active\/zadanie> \[--od <rewizja>\] \[--zapisz\]/)
+})
+
+// Znalezisko 69: zadanie z 7+ fazami zaplanowane przed progiem wielkosci (vibersi: 11 faz w toku) musi dac sie zmienic po STOP-ie.
+test('odswiez: plan zadania w toku z 7 fazami bez pola rozmiar_zadania przyjmuje zmiane; sprawdz tego samego planu — blad', (t) => {
+  const duzy = dopiszFazy(FIXTURE, [1, 1, 1, 1, 1])
+  // `generuj` wymaga juz pola, wiec zadanie powstaje z nim, a plan sprzed progu odtwarza commit bez pola.
+  const korzen = repoZPrzebiegiem(t, zRozmiaremZadania(duzy, 'jedno zadanie (7 faz, 8 IU) — jedna migracja'))
+  writeFileSync(join(korzen, PLAN), duzy)
+  git(korzen, ['commit', '-qam', 'plan sprzed progu wielkosci'])
+  zmien(korzen, PLAN, (p) => podmien(p, KOTWICA_IU3_TESTY, `${KOTWICA_IU3_TESTY}- [Unit] hook po błędzie sieci zwraca błąd\n`))
+  const w = cli(korzen, ['odswiez', ZADANIE])
+  assert.equal(w.kod, 0, JSON.stringify(w.wynik))
+  assert.deepEqual(w.wynik.bledy, [])
+  assert.equal(w.wynik.zmiany.dodane.length, 1)
+  assert.match(cli(korzen, ['sprawdz', PLAN]).wynik.bledy.join('\n'), /zadanie: fazy 7, IU 8 /)
 })

@@ -4,7 +4,7 @@
 // Uruchomienie:  node --test .claude/scripts/plan/__tests__/plan-cli.test.mjs
 
 import { spawnSync, execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,9 +13,11 @@ import assert from 'node:assert/strict'
 
 import { liczE2e as liczScenariuszeE2e } from '../../dossier/dokumenty.mjs'
 import { NARZEDZIE_JAZDY } from '../../e2e/adapter.mjs'
-import { gotowosc } from '../gotowosc.mjs'
+import { PREFIKS_KLUCZA, TYP_KLUCZA } from '../../smoke/otwarte.mjs'
+import { blokeryZadania, gotowosc } from '../gotowosc.mjs'
 import { odciskFazy, odciskPlanu, polaFazy, roznicaPol, SEKCJA_REALIZACJI } from '../spojnosc.mjs'
 import { PROFIL } from '../../stack/profil.mjs'
+import { dopiszFazy, zRozmiaremZadania } from './fixtures/duzy-plan.mjs'
 
 const KATALOG = dirname(fileURLToPath(import.meta.url))
 const CLI = resolve(KATALOG, '../plan.mjs')
@@ -184,6 +186,24 @@ test('gotowosc: STOP na E2E bez .env.e2e, blokerze startu, cudzej galezi i brudn
     assert.deepEqual(gotowosc(k, ZADANIE).git.brudne, ['?? src/nowy.ts'])
   })
 })
+
+// Pomiar pominięć ukrywa podłożone usterki przed gitem, więc samo „drzewo czyste” wpuściłoby autopilota na zepsute ekrany.
+test('gotowosc: niecofnięte celowe usterki = STOP pozycji git z poleceniem cofnięcia, choć git status jest pusty', () => wRepo((k) => {
+  zadanieNaGalezi(k)
+  const telemetria = mkdtempSync(join(tmpdir(), 'klucze-'))
+  try {
+    assert.equal(gotowosc(k, ZADANIE, { telemetria }).git.ok, true)
+    const repo = realpathSync(k)
+    writeFileSync(join(telemetria, `${PREFIKS_KLUCZA}a.json`), JSON.stringify({ typ: TYP_KLUCZA, repo, korzen: repo, cofnij: 'node usterki cofnij', pliki: [{ plik: 'src/a.tsx' }], cofniete: null }))
+    const w = gotowosc(k, ZADANIE, { telemetria })
+    assert.deepEqual([w.ok, w.git.ok, w.git.brudne], [false, false, ['celowe usterki pomiaru w: src/a.tsx — nie commituj ich, uruchom: node usterki cofnij']])
+    const { blokery } = blokeryZadania(k, ZADANIE, { telemetria })
+    assert.deepEqual(blokery.filter((b) => b.linia === 0), [{ faza: 1, linia: 0, tresc: w.git.brudne[0] }], 'start autopilota czyta blokery, nie bramkę')
+    assert.equal(blokeryZadania(k, ZADANIE, { telemetria: join(telemetria, 'pusty') }).blokery.some((b) => b.linia === 0), false)
+  } finally {
+    rmSync(telemetria, { recursive: true, force: true })
+  }
+}))
 
 // Pilot Nawykometr W21 (run 2): bramka byla zielona, a autopilot stanal na starcie na `claude_md: do-uzgodnienia` w pliku
 // decyzji poprzedniego zadania na main. Bramka czyta galaz glowna, nie galaz zadania — tak jak bootstrap.
@@ -473,7 +493,7 @@ test('sekcja „Decyzje z realizacji” na koncu planu: sprawdz bez zmian, odswi
   const execute = readFileSync(resolve(KATALOG, '../../../workflows/dev-docs-execute-wf.js'), 'utf8')
   const domkniecie = execute.slice(execute.indexOf('function domknieciePrompt('), execute.indexOf('\n}\n', execute.indexOf('function domknieciePrompt(')))
   assert.ok(domkniecie.includes(`\\\`${SEKCJA_REALIZACJI}\\\``), 'prompt domkniecia nazywa sekcje stala ze spojnosc.mjs')
-  const skillPlanu = readFileSync(resolve(KATALOG, '../../../skills/dev-plan/SKILL.md'), 'utf8')
+  const skillPlanu = readFileSync(resolve(KATALOG, '../../../skills/dev-plan/references/przeglad-i-zadanie.md'), 'utf8')
   assert.ok(skillPlanu.includes(`odcisk planu bez stanu checkboxów i bez sekcji \`${SEKCJA_REALIZACJI}\``), 'skill /dev-plan 6.2b opisuje odcisk')
   assert.ok(skillPlanu.includes(`(odhaczenia i sekcja \`${SEKCJA_REALIZACJI}\` go nie zmieniają, zmiana treści tak)`), 'skill /dev-plan 6.6')
   assert.match(skillPlanu, /Autopilot sprawdza to samo na starcie \(`plan\.mjs blokery`\): świeże zadanie bez ważnego przeglądu kończy STOP-em, zadanie w toku dostaje uwagę;/)
@@ -607,4 +627,37 @@ test('decyzje startowe: plan zadania w toku bez pol — gotowosc i odswiez daja 
   const odsw = cli(k, ['odswiez', ZADANIE])
   assert.deepEqual(odsw.json.bledy, [])
   assert.equal(cli(k, ['sprawdz', PLAN]).json.bledy.filter((/** @type {string} */ b) => /^frontmatter: (glebokosc|research_zewnetrzny|dotyka_ui)/.test(b)).length, 3)
+}))
+
+// Znalezisko 70: sesja, ktora przejmuje przeglad w polowie, zapisywala `--czytanie` wszystkim fazom, a to kasuje czystosc i ture.
+test('spojnosc: stanFaz — nieczytana, czytana, czysta i zmieniona po czytaniu, z numerem tury', () => wRepo((k) => {
+  const stan = () => cli(k, ['spojnosc', PLAN]).json.stanFaz
+  assert.deepEqual(stan(), { 1: { tura: 0, stan: 'nieczytana' }, 2: { tura: 0, stan: 'nieczytana' } })
+  for (const f of ['1', '2']) cli(k, ['spojnosc', PLAN, '--faza', f, '--czytanie'])
+  cli(k, ['spojnosc', PLAN, '--faza', '1', '--czysta'])
+  assert.deepEqual(stan(), { 1: { tura: 1, stan: 'czysta' }, 2: { tura: 1, stan: 'czytana' } })
+  const tresc = readFileSync(join(k, PLAN), 'utf8')
+  writeFileSync(join(k, PLAN), tresc.replace('- Przycisk wywołuje hook mutacji z IU-1.', '- Przycisk wywołuje hook mutacji z IU-1 i pokazuje stan ładowania.'))
+  assert.deepEqual(stan(), { 1: { tura: 1, stan: 'czysta' }, 2: { tura: 1, stan: 'zmieniona' } })
+  cli(k, ['spojnosc', PLAN, '--faza', '2', '--czytanie'])
+  writeFileSync(join(k, PLAN), tresc)
+  assert.equal(stan()[2].stan, 'zmieniona', 'powrot do tresci z tury 1 tez wymaga czytania')
+}))
+
+// Znalezisko 69: prog wielkosci zadania zatrzymuje nowy plan, a nie zadanie, ktore juz istnieje.
+test('rozmiar zadania: 7 faz bez pola — generuj odmawia, gotowosc istniejacego zadania daje uwage; pole nie zmienia odciskow faz', () => wRepo((k) => {
+  const duzy = dopiszFazy(FIXTURE, [1, 1, 1, 1, 1])
+  writeFileSync(join(k, PLAN), duzy)
+  const odmowa = cli(k, ['generuj', PLAN, '--zapisz'])
+  assert.equal(odmowa.kod, 1)
+  assert.match(odmowa.json.bledy.join('\n'), /^zadanie: fazy 7, IU 8 /)
+  const zPolem = zRozmiaremZadania(duzy, 'jedno zadanie (7 faz, 8 IU) — jedna migracja')
+  for (const f of ['1', '2', '7']) assert.equal(odciskFazy(zPolem, f), odciskFazy(duzy, f), `faza ${f}`)
+  writeFileSync(join(k, PLAN), zPolem)
+  zadanieNaGalezi(k)
+  writeFileSync(join(k, PLAN), duzy)
+  const narzedzia = { czyIgnorowany: () => true, narzedzieJazdy: () => ({ ok: true, detal: '' }) }
+  const g = gotowosc(k, ZADANIE, { narzedzia }).plan
+  assert.deepEqual(g.bledy, [])
+  assert.equal(g.uwagi.filter((u) => /^zadanie: fazy 7, IU 8 .*bez decyzji o rozmiarze/.test(u)).length, 1)
 }))

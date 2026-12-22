@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,7 +17,19 @@ const SKRYPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'doctor.sh
 const REPO_DOCTORA = dirname(SKRYPT)
 // Adres Supabase klienta z profilu stacku (IU-1.7): test przechodzi na kazdym wariancie profilu.
 const ADRES_SUPABASE = JSON.parse(readFileSync(resolve(dirname(SKRYPT), '..', '..', 'stack', 'profil.json'), 'utf8')).env.adresSupabase
-const NARZEDZIA_SYSTEMOWE = ['cat', 'dirname', 'find', 'grep', 'head', 'tail', 'tr']
+// sh wola sam doctor: narzedzie-jazdy.mjs szuka narzedzia przez `sh -c 'command -v'` z PATH.
+const NARZEDZIA_SYSTEMOWE = ['cat', 'dirname', 'find', 'grep', 'head', 'tail', 'tr', 'sh']
+// Windows (Git for Windows): dowiazanie wymaga uprawnien administratora, a node nie uruchomi skryptu z shebangiem, wiec
+// `sh` dla node musi byc prawdziwym sh.exe z PATH. Dlatego PATH fixture'u to katalog atrap + katalog powloki (usr/bin
+// Gita), z ktorego biora sie tez narzedzia systemowe; nie ma tam zadnego narzedzia, ktore sprawdza doctor.
+const WINDOWS = process.platform === 'win32'
+const KATALOG_POWLOKI = WINDOWS
+  ? execFileSync('sh', ['-c', 'cygpath -w "$(dirname "$(command -v sh)")"'], { encoding: 'utf8' }).trim()
+  : ''
+const BASH = WINDOWS ? join(KATALOG_POWLOKI, 'bash.exe') : '/bin/bash'
+
+/** @param {string} komenda @returns {string} komenda z kolumny Instalacja: na Windows bez `&&`, ktorego PowerShell 5.1 nie zna */
+const naSystem = (komenda) => (WINDOWS ? komenda.replaceAll(' && ', ', potem: ') : komenda)
 
 /** @typedef {{ katalog: string, projekt: string, dom: string, bin: string }} Srodowisko */
 
@@ -28,11 +40,18 @@ function srodowisko() {
   const dom = join(katalog, 'dom')
   const bin = join(katalog, 'bin')
   for (const k of [projekt, dom, bin]) mkdirSync(k)
-  for (const n of NARZEDZIA_SYSTEMOWE) {
-    symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${n}`], { encoding: 'utf8' }).trim(), join(bin, n))
+  if (WINDOWS) {
+    atrapa(bin, 'node', `exec '${process.execPath.replaceAll('\\', '/')}' "$@"`)
+  } else {
+    for (const n of NARZEDZIA_SYSTEMOWE) {
+      symlinkSync(execFileSync('sh', ['-c', `command -v ${n}`], { encoding: 'utf8' }).trim(), join(bin, n))
+    }
+    symlinkSync(process.execPath, join(bin, 'node'))
   }
-  symlinkSync(process.execPath, join(bin, 'node'))
+  // Znany plan konta: bez niego wiersz Dynamic Workflows dodaje uwage do kazdego testu.
+  writeFileSync(join(dom, '.claude.json'), '{"oauthAccount":{"organizationType":"claude_max"}}')
   atrapa(bin, 'git', 'echo "git version 2.39.5"')
+  atrapa(bin, 'claude', 'echo "2.1.354 (Claude Code)"')
   atrapa(bin, 'gh', '[ "$1" = auth ] && exit 0; echo "gh version 2.80.0"')
   return { katalog, projekt, dom, bin }
 }
@@ -45,10 +64,15 @@ function atrapa(bin, nazwa, tresc) {
 
 /** @param {Srodowisko} s */
 function doctor(s, dodatkowe = {}) {
-  return spawnSync('/bin/bash', [SKRYPT, s.projekt], {
+  return spawnSync(BASH, [SKRYPT, s.projekt], {
     encoding: 'utf8',
-    env: { PATH: s.bin, HOME: s.dom, ...dodatkowe },
+    env: { PATH: WINDOWS ? `${s.bin}${delimiter}${KATALOG_POWLOKI}` : s.bin, ...domFixture(s), ...dodatkowe },
   })
+}
+
+/** @param {Srodowisko} s HOME fixture'u; os.homedir() na Windows czyta USERPROFILE, nie HOME */
+function domFixture(s) {
+  return WINDOWS ? { HOME: s.dom, USERPROFILE: s.dom } : { HOME: s.dom }
 }
 
 /** @param {string} wyjscie @param {string} element */
@@ -69,7 +93,7 @@ function zSrodowiskiem(cialo) {
 }
 
 test('doctor.sh: skladnia bash poprawna', () => {
-  const wynik = spawnSync('bash', ['-n', SKRYPT], { encoding: 'utf8' })
+  const wynik = spawnSync(BASH, ['-n', SKRYPT], { encoding: 'utf8' })
   assert.equal(wynik.status, 0, wynik.stderr)
 })
 
@@ -87,7 +111,7 @@ test('podlozony brak gh → BRAK z komenda instalacji i exit ≠ 0; przywrocenie
   const brak = doctor(s)
   assert.notEqual(brak.status, 0)
   assert.deepEqual(wiersz(brak.stdout, 'gh').slice(0, 2), ['gh', 'BRAK'])
-  assert.match(wiersz(brak.stdout, 'gh')[3], /brew install gh/)
+  assert.match(wiersz(brak.stdout, 'gh')[3], WINDOWS ? /winget install --id GitHub\.cli/ : /brew install gh/)
   assert.match(brak.stdout, /WYNIK: BRAK obowiązkowych: gh/)
 
   atrapa(s.bin, 'gh', '[ "$1" = auth ] && exit 0; echo "gh version 2.80.0"')
@@ -99,6 +123,29 @@ test('gh bez logowania → BRAK z "gh auth login"', () => zSrodowiskiem((s) => {
   const w = doctor(s)
   assert.notEqual(w.status, 0)
   assert.deepEqual(wiersz(w.stdout, 'gh').slice(1, 4), ['BRAK', 'gh version 2.80.0 — niezalogowany', 'gh auth login'])
+}))
+
+test('wersja Claude Code: ponizej 2.1.354 → UWAGA z aktualizacja (exit 0), od 2.1.354 → OK, brak claude → UWAGA', () => zSrodowiskiem((s) => {
+  const zPath = (/** @type {string} */ v) => {
+    atrapa(s.bin, 'claude', `echo "${v} (Claude Code)"`)
+    const w = doctor(s)
+    assert.equal(w.status, 0, w.stdout + w.stderr)
+    return wiersz(w.stdout, 'Claude Code').slice(1)
+  }
+  rmSync(join(s.bin, 'claude'))
+  assert.deepEqual(wiersz(doctor(s).stdout, 'Claude Code').slice(1, 3), ['UWAGA', 'nie odczytano wersji (minimum 2.1.354)'])
+  assert.deepEqual(zPath('2.1.353'), ['UWAGA', '2.1.353 (claude z PATH), minimum 2.1.354',
+    'claude update (aplikacja desktopowa: zaktualizuj aplikację), potem nowa sesja'])
+  assert.deepEqual(zPath('2.1.99').slice(0, 1), ['UWAGA'], 'porownanie liczbowe, nie tekstowe')
+  assert.deepEqual(zPath('2.1.354'), ['OK', '2.1.354 (claude z PATH)', '—'])
+  assert.deepEqual(zPath('2.2.0').slice(0, 1), ['OK'])
+}))
+
+test('wersja Claude Code: dzialajaca sesja (AI_AGENT) wygrywa z claude z PATH', () => zSrodowiskiem((s) => {
+  atrapa(s.bin, 'claude', 'echo "2.1.360 (Claude Code)"')
+  assert.deepEqual(wiersz(doctor(s, { AI_AGENT: 'claude-code_2-1-353_agent' }).stdout, 'Claude Code').slice(1, 3),
+    ['UWAGA', '2.1.353 (ta sesja), minimum 2.1.354'])
+  assert.deepEqual(wiersz(doctor(s, { AI_AGENT: 'inny-agent' }).stdout, 'Claude Code').slice(1, 3), ['OK', '2.1.360 (claude z PATH)'])
 }))
 
 /** @param {string} katalog @param {string} sciezka @param {string} tresc */
@@ -161,7 +208,7 @@ test('checkbox [E2E] w docs/ wymaga narzedzia jazdy w PATH; sam lokalny w node_m
   const lokalny = doctor(s)
   assert.notEqual(lokalny.status, 0, lokalny.stdout)
   assert.deepEqual(wiersz(lokalny.stdout, nazwa).slice(1),
-    ['BRAK', `${nazwa} 0.31.1 tylko w node_modules/.bin — pipeline woła ${nazwa} z PATH`, instalacja])
+    ['BRAK', `${nazwa} 0.31.1 tylko w node_modules/.bin — pipeline woła ${nazwa} z PATH`, naSystem(instalacja)])
 
   atrapa(s.bin, nazwa, `echo "${nazwa} 0.31.1"`)
   const globalny = doctor(s)
@@ -226,7 +273,7 @@ test('plugin zainstalowany dla innego projektu sie nie liczy; nieznany marketpla
   })
   assert.deepEqual(wiersz(doctor(s).stdout, 'plugin dev-browser@dev-browser-marketplace').slice(1), [
     'UWAGA', 'nie zainstalowany',
-    'claude plugin marketplace add sawyerhood/dev-browser && claude plugin install dev-browser@dev-browser-marketplace --scope project',
+    naSystem('claude plugin marketplace add sawyerhood/dev-browser && claude plugin install dev-browser@dev-browser-marketplace --scope project'),
   ])
 }))
 
@@ -250,7 +297,7 @@ test('profil szablonu (.claude/settings.json): każdy plugin projektu z komendą
   for (const id of wlaczone) {
     assert.ok(id in INSTALACJA_PLUGINOW_PROFILU, `plugin ${id} bez oczekiwanej komendy instalacji w teście`)
     assert.deepEqual(wiersz(w.stdout, `plugin ${id}`).slice(1),
-      ['UWAGA', 'nie zainstalowany', INSTALACJA_PLUGINOW_PROFILU[/** @type {keyof typeof INSTALACJA_PLUGINOW_PROFILU} */ (id)]], id)
+      ['UWAGA', 'nie zainstalowany', naSystem(INSTALACJA_PLUGINOW_PROFILU[/** @type {keyof typeof INSTALACJA_PLUGINOW_PROFILU} */ (id)])], id)
   }
 }))
 
@@ -272,19 +319,58 @@ test('plugin wylaczony w settings.local.json → nie dotyczy (lokalny plik wygry
   assert.equal(wiersz(w.stdout, 'plugin figma@claude-plugins-official')[1], 'UWAGA')
 }))
 
-test('Dynamic Workflows: domyslnie wlaczone; enableWorkflows false w ustawieniach usera → BRAK; local wygrywa', () => zSrodowiskiem((s) => {
-  assert.deepEqual(wiersz(doctor(s).stdout, 'Dynamic Workflows').slice(1, 3), ['OK', 'włączone (domyślnie)'])
+// Kursant na Pro (2026-12-15) dostal „OK, wlaczone (domyslnie)” i sesje bez narzedzia Workflow: domyslna zalezy od planu.
+test('Dynamic Workflows bez ustawienia: Pro → BRAK z naprawa, inny plan → OK, plan nieznany → UWAGA bez blokady', () => zSrodowiskiem((s) => {
+  json(s.dom, '.claude.json', { oauthAccount: { organizationType: 'claude_pro' } })
+  const pro = doctor(s)
+  assert.notEqual(pro.status, 0)
+  const w = wiersz(pro.stdout, 'Dynamic Workflows')
+  assert.deepEqual(w.slice(1, 3), ['BRAK', 'wyłączone: plan Pro ma je domyślnie wyłączone'])
+  assert.match(w[3], /"enableWorkflows": true w \.claude\/settings\.json .*\/sync-template/)
 
+  json(s.dom, '.claude.json', { oauthAccount: { organizationType: 'claude_max' } })
+  assert.deepEqual(wiersz(doctor(s).stdout, 'Dynamic Workflows').slice(1, 3), ['OK', 'włączone (domyślnie, konto claude_max)'])
+
+  rmSync(join(s.dom, '.claude.json'))
+  const nieznany = doctor(s)
+  assert.equal(nieznany.status, 0)
+  assert.equal(wiersz(nieznany.stdout, 'Dynamic Workflows')[1], 'UWAGA')
+}))
+
+test('Dynamic Workflows: ustawienia szablonu wlaczaja je na Pro i przy wylaczonych na koncie', () => zSrodowiskiem((s) => {
+  const szablon = JSON.parse(readFileSync(resolve(REPO_DOCTORA, '..', '..', 'settings.json'), 'utf8'))
+  assert.equal(szablon.enableWorkflows, true)
+  json(s.dom, '.claude.json', { oauthAccount: { organizationType: 'claude_pro' } })
+  json(s.dom, '.claude/settings.json', { enableWorkflows: false })
+  json(s.projekt, '.claude/settings.json', { enableWorkflows: szablon.enableWorkflows })
+  assert.deepEqual(wiersz(doctor(s).stdout, 'Dynamic Workflows').slice(1, 3), ['OK', 'włączone (enableWorkflows: true)'])
+}))
+
+test('Dynamic Workflows: enableWorkflows false w ustawieniach usera → BRAK; local wygrywa', () => zSrodowiskiem((s) => {
   json(s.dom, '.claude/settings.json', { enableWorkflows: false })
   const wylaczone = doctor(s)
   assert.notEqual(wylaczone.status, 0)
   const w = wiersz(wylaczone.stdout, 'Dynamic Workflows')
   assert.equal(w[1], 'BRAK')
   assert.ok(w[2].includes(join(s.dom, '.claude', 'settings.json')), w[2])
-  assert.match(w[3], /\/config/)
+  assert.match(w[3], /usuń enableWorkflows: false z tego pliku/)
 
   json(s.projekt, '.claude/settings.local.json', { enableWorkflows: true })
   assert.equal(doctor(s).status, 0)
+}))
+
+test('Windows (Git Bash): braki dostaja komendy winget i scoop, zadnego brew', () => zSrodowiskiem((s) => {
+  rmSync(join(s.bin, 'gh'))
+  plik(s.projekt, '.claude/hooks/z-jq.sh', '#!/bin/sh\njq -r .session_id\n')
+  plik(s.projekt, 'Dockerfile', 'FROM node:22-alpine\n')
+  mkdirSync(join(s.projekt, 'supabase'))
+  const w = doctor(s, { DOCTOR_OSTYPE: 'msys' })
+  assert.equal(wiersz(w.stdout, 'gh')[3], 'winget install --id GitHub.cli -e, potem: gh auth login')
+  assert.equal(wiersz(w.stdout, 'jq')[3], 'winget install --id jqlang.jq -e')
+  assert.equal(wiersz(w.stdout, 'docker')[3], 'winget install --id Docker.DockerDesktop -e')
+  assert.match(wiersz(w.stdout, 'supabase')[3], /scoop install supabase/)
+  // README kieruje do PowerShell, a wersja 5.1 nie zna `&&`.
+  assert.doesNotMatch(w.stdout, /brew|&&/)
 }))
 
 test('telemetria swieza (zapis < 24 h) → OK bez skanu', () => zSrodowiskiem((s) => {
@@ -317,7 +403,7 @@ test('klucz w transkryptach: trafienie skanu telemetrii → UWAGA z runem, wzorc
   assert.doesNotMatch(w.stdout, /wf_obcy/, 'run innego projektu')
   assert.equal(w.status, 0, 'uwaga o kluczu nie blokuje runu')
 
-  const potwierdzenie = spawnSync(process.execPath, [resolve(REPO_DOCTORA, '..', 'telemetria', 'klucze.mjs'), '--potwierdz', 'wf_2e0ed17c-f7b'], { encoding: 'utf8', env: { HOME: s.dom } })
+  const potwierdzenie = spawnSync(process.execPath, [resolve(REPO_DOCTORA, '..', 'telemetria', 'klucze.mjs'), '--potwierdz', 'wf_2e0ed17c-f7b'], { encoding: 'utf8', env: domFixture(s) })
   assert.equal(potwierdzenie.status, 0, potwierdzenie.stderr)
   assert.doesNotMatch(doctor(s).stdout, /\| klucz w transkryptach \|/, 'po potwierdzeniu uwaga znika')
 }))
@@ -526,7 +612,8 @@ test('runner testow: vitest bez configu i test pod .claude/ → BRAK z gotowym v
   // vitest zainstalowany: werdykt z `vitest list` (atrapa) — lista bez .claude → OK; ostrzezenie na stderr nie psuje wiersza.
   writeFileSync(join(s.projekt, 'vitest.config.ts'), 'export default defineConfig({ test: { include: ["tests/**/*.test.ts"] } })\n')
   mkdirSync(join(s.projekt, 'node_modules', '.bin'), { recursive: true })
-  atrapa(join(s.projekt, 'node_modules', '.bin'), 'vitest', `echo "(!) ostrzezenie vite" >&2; echo '[{"file":"${s.projekt}/tests/a.test.ts"}]'`)
+  // vitest podaje sciezki z `/` takze na Windows; `\` z sciezki Windows rozbilby JSON atrapy.
+  atrapa(join(s.projekt, 'node_modules', '.bin'), 'vitest', `echo "(!) ostrzezenie vite" >&2; echo '[{"file":"${s.projekt.replaceAll('\\', '/')}/tests/a.test.ts"}]'`)
   const ok = doctor(s)
   assert.deepEqual(wiersz(ok.stdout, 'runner testów').slice(1, 3), ['OK', 'vitest: 1 plików testów, 0 z .claude/**'])
   assert.equal(ok.status, 0)

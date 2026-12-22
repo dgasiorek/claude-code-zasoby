@@ -11,12 +11,12 @@ import { FIXTURES, atrapa, commit, git, noweRepo, usun, zapisz } from './repo-te
 
 const CLI = resolve(FIXTURES, '..', '..', 'bramki.mjs')
 const NODE_MODULES_SZABLONU = resolve(FIXTURES, '..', '..', '..', '..', '..', 'node_modules')
-const BRAMKI = ['typecheck', 'eslint', 'testyTypow', 'knip', 'sizeLimit', 'stack', 'migracje', 'migracjeSuma', 'testyUsuniete', 'stryker']
+const BRAMKI = ['typecheck', 'eslint', 'polskieZnaki', 'testyTypow', 'knip', 'sizeLimit', 'stack', 'migracje', 'migracjeSuma', 'testyUsuniete', 'akceptacja', 'stryker']
 const MIGRACJA = 'supabase/migrations/20260901000000_oferty.sql'
 const KOD = 'export function wczytaj(tekst: string): unknown {\n  try {\n    return JSON.parse(tekst)\n  } catch (e) {\n    throw new Error(\'zly JSON\', { cause: e })\n  }\n}\n'
 
 /** @param {string[]} argumenty @param {NodeJS.ProcessEnv} [env] */
-function cli(argumenty, env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }) {
+function cli(argumenty, env = process.platform === 'win32' ? process.env : { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }) {
   const p = spawnSync(process.execPath, [CLI, ...argumenty], { encoding: 'utf8', env })
   return { kod: p.status, wynik: p.stdout ? JSON.parse(p.stdout) : null, stderr: p.stderr }
 }
@@ -36,7 +36,7 @@ function projekt() {
   })
   // node_modules projektu: @eslint/js szablonu, eslint i tsc przez skrypt exec (shim pnpm liczy sciezki od $0, dowiazanie by go zepsulo)
   mkdirSync(join(repo, 'node_modules', '@eslint'), { recursive: true })
-  symlinkSync(join(NODE_MODULES_SZABLONU, '@eslint', 'js'), join(repo, 'node_modules', '@eslint', 'js'))
+  symlinkSync(join(NODE_MODULES_SZABLONU, '@eslint', 'js'), join(repo, 'node_modules', '@eslint', 'js'), 'junction')
   mkdirSync(join(repo, 'node_modules', '.bin'))
   for (const bin of ['eslint', 'tsc']) {
     writeFileSync(join(repo, 'node_modules', '.bin', bin), `#!/bin/sh\nexec "${join(NODE_MODULES_SZABLONU, '.bin', bin)}" "$@"\n`)
@@ -61,8 +61,8 @@ test('faza czysta: kod 0, kazda bramka z polami status, sekundy, trafienia; nieo
       assert.equal(typeof wynik[b].sekundy, 'number', b)
     }
     assert.deepEqual(BRAMKI.map((b) => [b, wynik[b].status]), [
-      ['typecheck', 'ok'], ['eslint', 'ok'], ['testyTypow', 'pominieta'], ['knip', 'ok'], ['sizeLimit', 'ok'], ['stack', 'pominieta'], ['migracje', 'ok'],
-      ['migracjeSuma', 'brak'], ['testyUsuniete', 'ok'], ['stryker', 'pominieta'],
+      ['typecheck', 'ok'], ['eslint', 'ok'], ['polskieZnaki', 'ok'], ['testyTypow', 'pominieta'], ['knip', 'ok'], ['sizeLimit', 'ok'], ['stack', 'pominieta'], ['migracje', 'ok'],
+      ['migracjeSuma', 'brak'], ['testyUsuniete', 'ok'], ['akceptacja', 'brak'], ['stryker', 'pominieta'],
     ])
   } finally {
     usun(repo)
@@ -77,6 +77,35 @@ test('defekty mechaniczne: blad typu i edycja migracji z bazy -> kod 1, porazki 
     assert.equal(kod, 1)
     assert.deepEqual(wynik.typecheck.trafienia.map((/** @type {{ regula: string }} */ t) => t.regula), ['TS2322'])
     assert.deepEqual(wynik.migracje.trafienia.map((/** @type {{ plik: string }} */ t) => t.plik), [MIGRACJA])
+  } finally {
+    usun(repo)
+  }
+})
+
+test('tekst bez polskich znakow: kod 1 i trafienie bramki polskieZnaki; po dopisaniu wyjatku kod 0', () => {
+  const { repo, baza } = projekt()
+  try {
+    zapisz(repo, { 'src/etykieta.ts': "export const etykieta = 'Powod: brak'\n" })
+    const { kod, wynik } = cli(['--baza', baza, '--projekt', repo])
+    assert.equal(kod, 1)
+    assert.deepEqual(Object.entries(wynik).filter(([, w]) => w.status === 'porazka').map(([b]) => b), ['polskieZnaki'])
+    assert.deepEqual(wynik.polskieZnaki.trafienia.map((/** @type {{ plik: string, linia: number }} */ t) => [t.plik, t.linia]), [['src/etykieta.ts', 1]])
+    zapisz(repo, { '.claude/projekt.json': '{ "polskieZnakiWyjatki": ["Powod: brak"] }\n' })
+    assert.equal(cli(['--baza', baza, '--projekt', repo]).kod, 0)
+  } finally {
+    usun(repo)
+  }
+})
+
+test('monorepo: pakiet z wlasnym narzedziem czyta wyjatki z korzenia projektu, trafienie wspolne liczone raz', () => {
+  const { repo, baza } = projekt()
+  try {
+    const bin = 'packages/panel/node_modules/.bin'
+    zapisz(repo, { 'packages/panel/package.json': '{}', 'packages/panel/tsconfig.json': '{ "files": [] }', [`${bin}/tsc`]: '#!/bin/sh\nexit 0\n', 'packages/panel/src/a.ts': "export const a = 'Haslo'\n" })
+    chmodSync(join(repo, bin, 'tsc'), 0o755)
+    assert.deepEqual(cli(['--baza', baza, '--projekt', repo]).wynik.polskieZnaki.trafienia.map((/** @type {{ plik: string }} */ t) => t.plik), ['packages/panel/src/a.ts'])
+    zapisz(repo, { '.claude/projekt.json': '{ "polskieZnakiWyjatki": ["Haslo"] }\n' })
+    assert.equal(cli(['--baza', baza, '--projekt', repo]).wynik.polskieZnaki.status, 'ok')
   } finally {
     usun(repo)
   }
@@ -122,5 +151,33 @@ test('zle argumenty: brak --baza albo baza spoza repo = kod 2 z komunikatem na s
     assert.match(zlaBaza.stderr, /nie-ma-takiej/)
   } finally {
     usun(repo)
+  }
+})
+
+// Tryb buildera (lista wdrozen 21.12, punkt 2): sam Stryker dla plikow jednostki, zawsze kod 0.
+test('--stryker-pliki: wynik tylko z bramka stryker dla plikow jednostki; bez narzedzia = brak; zle argumenty = kod 2', () => {
+  const { repo, baza } = projekt()
+  try {
+    zapisz(repo, { 'src/json.ts': KOD, 'src/json.test.ts': "it('slaby', () => expect(1).toBe(1))\n", 'src/inny.ts': 'export const inny = 1\n', 'src/inny.test.ts': 'slaby\n' })
+    const { kod, wynik, stderr } = cli(['--stryker-pliki', 'src/json.ts', '--baza', baza, '--projekt', repo])
+    assert.equal(kod, 0, stderr)
+    assert.deepEqual(Object.keys(wynik), ['stryker'])
+    assert.equal(wynik.stryker.status, 'ok')
+    assert.equal(typeof wynik.stryker.sekundy, 'number')
+    assert.equal(readFileSync(join(repo, 'node_modules', '.bin', 'stryker.argumenty'), 'utf8').trim(), 'run --mutate src/json.ts:1-7 --reporters json')
+    assert.equal(cli(['--stryker-pliki', 'src/json.ts', '--projekt', repo]).kod, 2)
+    assert.equal(cli(['--stryker-pliki', ' , ', '--baza', baza, '--projekt', repo]).kod, 2)
+  } finally {
+    usun(repo)
+  }
+  const pusty = noweRepo()
+  try {
+    const baza = git(pusty, ['rev-parse', 'HEAD'])
+    zapisz(pusty, { 'src/a.ts': 'export const a = 1\n' })
+    const { kod, wynik } = cli(['--stryker-pliki', 'src/a.ts', '--baza', baza, '--projekt', pusty])
+    assert.equal(kod, 0)
+    assert.equal(wynik.stryker.status, 'brak')
+  } finally {
+    usun(pusty)
   }
 })

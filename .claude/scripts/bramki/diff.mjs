@@ -5,6 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 
+import { zUkosnikami } from '../system/platforma.mjs'
+
 // Duzy diff fazy (lockfile, wygenerowane typy) nie moze wywrocic bramek limitem bufora.
 const BUFOR_GITA = 64 * 1024 * 1024
 
@@ -13,7 +15,8 @@ const BUFOR_GITA = 64 * 1024 * 1024
 
 /** @param {string} repo @param {string[]} argumenty */
 export function git(repo, argumenty) {
-  return execFileSync('git', ['-C', repo, ...argumenty], { encoding: 'utf8', maxBuffer: BUFOR_GITA, stdio: ['ignore', 'pipe', 'pipe'] })
+  // quotepath: bez tego git zapisuje nazwe z polskimi znakami jako "\305\274…" w cudzyslowie i pliku nie ma na dysku.
+  return execFileSync('git', ['-C', repo, '-c', 'core.quotepath=false', ...argumenty], { encoding: 'utf8', maxBuffer: BUFOR_GITA, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 /**
@@ -34,7 +37,8 @@ export function parsujDiffU0(diff) {
       continue
     }
     if (wNaglowku && linia.startsWith('+++ ')) {
-      plik = linia.startsWith('+++ b/') ? linia.slice(6) : null
+      // Za nazwa ze spacja git dopisuje tabulator.
+      plik = linia.startsWith('+++ b/') ? linia.slice(6).replace(/\t$/, '') : null
       if (plik) wynik[plik] = []
       continue
     }
@@ -81,21 +85,24 @@ export function zmianyFazy(repo, baza) {
   const zmienione = git(repo, ['diff', '--name-only', '--no-renames', '--relative', '--diff-filter=AM', baza, '--']).split('\n').filter(Boolean)
   const niesledzone = git(repo, ['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean)
   for (const plik of niesledzone) {
-    const ileLinii = readFileSync(join(repo, plik), 'utf8').split('\n').length - 1
-    dodaneLinie[plik] = Array.from({ length: Math.max(ileLinii, 1) }, (_, i) => i + 1)
+    const tresc = readFileSync(join(repo, plik), 'utf8')
+    // Ostatnia linia bez znaku konca linii tez jest linia fazy.
+    const ileLinii = tresc.split('\n').length - (tresc.endsWith('\n') ? 1 : 0)
+    dodaneLinie[plik] = Array.from({ length: ileLinii }, (_, i) => i + 1)
   }
   return { pliki: [...new Set([...zmienione, ...niesledzone])].sort(), dodaneLinie, diffU0 }
 }
 
 /**
  * Sciezka z raportu narzedzia (bezwzgledna albo wzgledna) jako sciezka wzgledem projektu. Obie strony po realpath:
- * na macOS katalog tymczasowy /var to dowiazanie do /private/var, a narzedzia raportuja rozne warianty.
+ * na macOS katalog tymczasowy /var to dowiazanie do /private/var, a narzedzia raportuja rozne warianty. Wynik z `/` jak sciezki
+ * z gita — z `\` z Windows trafienia ESLint nie pasowaly do linii fazy i bramka przechodzila po cichu.
  * @param {string} projekt
  * @param {string} sciezka
  * @returns {string}
  */
 export function wzgledna(projekt, sciezka) {
-  if (!isAbsolute(sciezka)) return sciezka
+  if (!isAbsolute(sciezka)) return zUkosnikami(sciezka)
   const prawdziwa = (/** @type {string} */ s) => (existsSync(s) ? realpathSync(s) : s)
-  return relative(prawdziwa(projekt), prawdziwa(sciezka))
+  return zUkosnikami(relative(prawdziwa(projekt), prawdziwa(sciezka)))
 }

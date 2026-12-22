@@ -34,6 +34,7 @@ W projekcie z konfiguracją ESLint z szablonu te reguły sprawdza maszyna; bez n
 - Atrapy tylko dla usług zewnętrznych; testowany moduł działa naprawdę, inaczej test sprawdza atrapę. Atrapa usługi z kluczem testowym (Turnstile, reCAPTCHA, Stripe test mode, Resend test) ma też wariant odpowiedzi tego klucza wg dokumentacji dostawcy (brakujące pola, stałe wartości), a kod rozpoznający klucz testowy ma test na tej odpowiedzi — atrapa znająca tylko odpowiedź produkcyjną przepuszcza kod, który na e2e odrzuca każde żądanie. Kształt odpowiedzi w atrapie bierzesz z dokumentacji albo serializera SDK (pełny, per platforma, z realnymi stałymi), nie z pamięci.
 - Zanim zostawisz test, pytasz, czy przeszedłby, gdyby każda importowana funkcja zwracała `undefined`. Jeśli tak — dajesz jedno konkretne wejście i dosłowny wynik albo obserwowalny skutek. Wartość oczekiwaną wyprowadzasz niezależnie od implementacji (z jednostek, z ręcznego rachunku), nie tym samym helperem — fixture spójny z błędną implementacją przechodzi.
 - Każda nowa funkcja publiczna ma test ścieżki poprawnej i test błędu.
+- Scenariusz `[Własność]` z planu piszesz jako test na fast-check (`fc.assert(fc.property(...))`): generator obejmuje granice dziedziny (zero, wartości ujemne, puste teksty i listy, skrajne daty), a liczby przebiegów nie obniżasz poniżej domyślnej. Reguła różnicowa porównuje starą i nową wersję na tych samych losowych danych. Własność sprawdza regułę z planu, nie powtarza implementacji: oczekiwanie liczone tym samym kodem przechodzi przy każdym błędzie.
 - Unit testy pracują na małych fixture'ach w `tests/fixtures/`, nie na pełnych zbiorach danych.
 - Układ testu: Arrange-Act-Assert w blokach describe/it.
 - Testujesz zachowanie widoczne z zewnątrz (wynik, wyrenderowany interfejs, zapis w bazie), nie stan wewnętrzny; komponent — tak, jak używa go użytkownik (narzędzie: `.claude/rules/stack.md`, sekcja „Testowanie”).
@@ -64,12 +65,13 @@ W projekcie z konfiguracją ESLint z szablonu te reguły sprawdza maszyna; bez n
 
 - Obsługujesz scenariusze, które mogą wystąpić w tym kodzie; dla niemożliwych nie dodajesz gałęzi, konfiguracji ani abstrakcji.
 - Zmianę szerszą niż zadanie (refaktor wielu plików) najpierw uzgadniasz z operatorem; w workflowie zgłaszasz ją jako następny krok.
-- Reguł z tego pliku i konfiguracji bramek (ESLint, tsconfig, progi, hooki) nie luzujesz, żeby zmiana przeszła, i nie wyłączasz ich w linii (`eslint-disable`, `@ts-expect-error`) — błąd naprawiasz w kodzie; regułę zmienia operator. Wiedzę projektu zapisuje compound według swojego skilla.
+- Reguł z tego pliku i konfiguracji bramek (ESLint, tsconfig, progi, hooki) nie luzujesz, żeby zmiana przeszła, i nie wyłączasz ich w linii (`eslint-disable`, `@ts-expect-error`) — błąd naprawiasz w kodzie; regułę zmienia operator. W projekcie z szablonu zapis hooków, ustawień `.claude/`, workflowów, skryptów bramek i konfiguracji bramek domknięcia (ESLint, Stryker, knip, budżet paczki) blokuje hook `blokady-bramek`. Ten sam hook blokuje testy akceptacyjne zatwierdzone przez operatora (`.claude/akceptacja.json`): gdy taki test nie przechodzi, naprawiasz implementację. Wiedzę projektu zapisuje compound według swojego skilla.
 - Zablokowane narzędzie albo hook to sygnał do zatrzymania i zgłoszenia, nie do obejścia innym narzędziem (sed, python -c).
 - Przy niejasnej instrukcji pytasz; w workflowie zwracasz status `blocked` z pytaniem.
 - Defekt w kodzie sprzed zmiany nie jest powodem do pominięcia — naprawiasz go albo zgłaszasz z miejscem (plik:linia).
 - Zanim zgłosisz koniec: typecheck, testy i lint dla zmienionych plików; pełny zestaw robi domknięcie fazy.
 - Commit robisz, gdy prosi o to operator albo polecenie workflowu; commit nie zawiera plików `.env` ani nowych TODO/FIXME.
+- Commit ze zmianą kodu ma po temacie osobny akapit `Sprawdzono: <co uruchomiłeś i z jakim wynikiem>` (np. `Sprawdzono: typecheck OK, testy 142/142`) albo `Sprawdzono: nie (<powód>)`, bo przy błędzie znalezionym później widać, który sprawdzian go przepuścił, a commity bez sprawdzenia da się wyszukać. Wpisujesz tylko to, co naprawdę uruchomiłeś.
 
 ## Nazewnictwo
 
@@ -101,7 +103,7 @@ W projekcie z konfiguracją ESLint z szablonu te reguły sprawdza maszyna; bez n
 - Dane z zewnątrz (ciało, query, parametry ścieżki, nagłówki, cookies, pliki, odpowiedzi usług zewnętrznych) parsujesz schematem Zod przed użyciem; kopertę — `z.strictObject`. W Hono walidator (`validator` albo `zValidator`, jeśli projekt go ma) dostaje hook zwracający kopertę błędu; bez pasującego Content-Type ciało przychodzi jako `{}`, więc test na brak nagłówka.
 - Rola pochodzi z tabeli ról (w polityce przez funkcję albo claim z Custom Access Token Hook) albo z `app_metadata` ustawianego po stronie serwera; nie z `user_metadata` — użytkownik zmienia je przez `updateUser` — ani z top-level claimu `role`.
 - Polityki RLS: `(select auth.uid())` i `(select auth.jwt())` zamiast wywołania wprost (wynik liczony raz na zapytanie), indeks na kolumnie filtra polityki, każda polityka z `TO <rola>`.
-- Nowa tabela, widok albo sekwencja w schemacie API dostaje w tej samej migracji `GRANT` dla ról, które jej używają (zwykle `authenticated`; `anon` tylko świadomie) — Supabase nie wystawia już nowych obiektów automatycznie, a bez `GRANT` klient dostaje 403 mimo poprawnego RLS.
+- Nowa tabela, widok albo sekwencja w schemacie API dostaje w tej samej migracji `GRANT` dla ról, które jej używają (zwykle `authenticated`; `anon` tylko świadomie) — Supabase nie wystawia nowych obiektów automatycznie, a bez `GRANT` klient dostaje 403 mimo poprawnego RLS.
 - Funkcja `security definer`: `set search_path = ''`, EXECUTE odebrane od `public` i `anon` i nadane roli, która ją woła, kontrola uprawnień w ciele funkcji.
 - Skrypty migracyjne, ETL, importy i seedy walidują dane źródłowe jak wejście z granicy API — tożsamość (`from_user`/`owner_id` nie przepisujesz z danych źródłowych), limity długości, kształt payloadu, przynależność do zasobu. „Jednorazowy” albo „usuwany później” nie znosi walidacji ani nie obniża wagi findingu.
 - Uprawnienia minimalne — tyle, ile potrzeba.

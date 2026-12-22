@@ -19,6 +19,7 @@ test('fix:kontrola, fix:pre-skan i fix:poprawka NIE sklejaja sie w fix', () => {
   assert.equal(rola('fix:kontrola:faza-2'), 'fix:kontrola')
   assert.equal(rola('fix:pre-skan:faza-1'), 'fix:pre-skan')
   assert.equal(rola('fix:poprawka:faza-4'), 'fix:poprawka')
+  assert.equal(rola('fix:poprawka:opisy:faza-4'), 'fix:poprawka')
   assert.equal(rola('fix:faza-1'), 'fix')
 })
 
@@ -60,6 +61,10 @@ test('klasa roli wg mapy D3 z poprawka panelu', () => {
 test('P15: pomiar ogrodnika to rola mechaniczna, ocena — sceptyk; etykiety bez sklejania', () => {
   assert.deepEqual([rola('ogrod:pomiar'), klasaRoli(rola('ogrod:pomiar'))], ['ogrod:pomiar', 'mechaniczny'])
   assert.deepEqual([rola('ogrod:ocena'), klasaRoli(rola('ogrod:ocena'))], ['ogrod:ocena', 'sceptyk'])
+})
+
+test('kontrola koncowa uwag agentow budujacych to rola sceptyka, takze po ponowieniu', () => {
+  for (const e of ['uwagi:kontrola', 'uwagi:kontrola:retry']) assert.deepEqual([rola(e), klasaRoli(rola(e))], ['uwagi:kontrola', 'sceptyk'])
 })
 
 test('stary run bez etykiet: rola z poczatku promptu', () => {

@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { PROG_CISZY_MS, kategoriaStopu, manualRazem, rekordOgrodu, rekordRunu, statusBezHarnessu, statusRunu } from '../run.mjs'
+import { PROG_CISZY_MS, kategoriaStopu, manualRazem, niestabilneTesty, rekordOgrodu, rekordRunu, statusBezHarnessu, statusRunu } from '../run.mjs'
 
 test('status z pliku harnessu: completed + wynik OK/STOP, killed, failed', () => {
   assert.deepEqual(statusRunu({ status: 'completed', result: { status: 'OK' } }), { status: 'OK', powod: null })
@@ -46,6 +46,7 @@ test('prog ciszy ma zapas nad najdluzszym agentem w historii (6 016 s)', () => {
 test('kategoria STOP-u z powodu — prawdziwe komunikaty autopilota', () => {
   assert.equal(kategoriaStopu('niezacommitowane zmiany — zacommituj/stash przed autopilotem'), 'czystosc')
   assert.equal(kategoriaStopu('Faza 1: scribe padl 2x — findingi zweryfikowane'), 'scribe')
+  assert.equal(kategoriaStopu('Faza 1: kod NIE jest sprawdzony — 8 z 8 reviewerow nie oddalo wyniku mimo ponowienia (security)'), 'reviewerzy')
   assert.equal(kategoriaStopu('Faza 5: niezalezna weryfikacja wykryla 1x P1 NADAL otwarte po fixie'), 'P1')
   assert.equal(kategoriaStopu('Faza 1: 1x P1 nierozwiazane po fixie — wymagana reczna interwencja'), 'P1')
   assert.equal(kategoriaStopu('Faza 2: walidacja fixa FAIL — wymagana reczna interwencja'), 'fix-FAIL')
@@ -132,7 +133,7 @@ test('rekord run bez harnessu (KILLED): zadanie z argumentow niedostepne, sekund
 test('rekord run ma klucze pol z producentem w pozniejszych iteracjach (null)', () => {
   const r = rekordRunu({ harness: null, status: { status: 'KILLED', powod: null }, agenci: [], bootstrap: null })
   const pola = new Map(Object.entries(r))
-  for (const k of ['manual_razem', 'profil_stacku', 'smoke', 'pr', 'ogrod', 'szablon']) assert.ok(pola.has(k), k)
+  for (const k of ['manual_razem', 'profil_stacku', 'smoke', 'pr', 'ogrod', 'szablon', 'niestabilne_testy']) assert.ok(pola.has(k), k)
 })
 
 test('run.pr z etapu zbierz dev-pr: klasy uwag, wagi, liczba plikow PR', () => {
@@ -159,6 +160,29 @@ test('run.pr z etapu zbierz dev-pr: klasy uwag, wagi, liczba plikow PR', () => {
       { id: 'PRRT_3', klasa: 'bramka-czarna-lista', severity: 'P1', plik: 'c.ts:3', os: 'security', decyzja: 'napraw', ma_regule: null, ucieczka: null },
     ],
   })
+})
+
+// Petla `tury` (analiza autopilota 2026-12, punkt 3): jeden run niesie watki wszystkich tur; watek z wczesniejszej tury ma wlasny czubek.
+test('run.pr z etapu tury dev-pr: watki wszystkich tur, czubek watku z tokenu pierwszego zebrania', () => {
+  const czubek = 'b'.repeat(40)
+  const r = rekordRunu({
+    harness: {
+      workflowName: 'dev-pr-wf', args: { zadanie: 'z1', etap: 'tury' },
+      result: {
+        status: 'OK', etap: 'tury', tura: 2, plikiPr: 40, prNumer: 17, headRefOid: czubek, rekomendacja: 'MERGUJ',
+        watki: [
+          { id: 'PRRT_1', plik: 'a.ts:1', klasa: 'napraw', klasaBledu: 'sciezka-bledu', os: 'correctness', waga: 'P2', token: 'tura-1@aaaaaaaaaaaa' },
+          { id: 'PRRT_2', plik: 'b.ts:2', klasa: 'napraw', klasaBledu: 'seed-e2e', os: 'e2e', waga: 'P3', token: 'tura-2@bbbbbbbbbbbb' },
+        ],
+      },
+    },
+    status: { status: 'OK', powod: null }, agenci: [], bootstrap: null,
+  })
+  assert.deepEqual([r.pr?.numer, r.pr?.tura, r.pr?.pliki, r.pr?.head, r.pr?.uwagi_razem, r.pr?.rekomendacja], [17, 2, 40, czubek, 2, 'MERGUJ'])
+  assert.deepEqual(r.pr?.klasy.map((k) => [k.id, 'head' in k ? k.head : undefined]), [['PRRT_1', 'aaaaaaaaaaaa'], ['PRRT_2', undefined]])
+  // Inne etapy dev-pr nie daja rekordu PR.
+  const merge = rekordRunu({ harness: { workflowName: 'dev-pr-wf', args: { zadanie: 'z1', etap: 'merge' }, result: { status: 'GOTOWY-DO-MERGE', etap: 'merge' } }, status: { status: 'OK', powod: null }, agenci: [], bootstrap: null })
+  assert.equal(merge.pr, null)
 })
 
 // P20 S2: dwa PR jednego zadania (vibersi etap 3: PR #3 cz. 1, PR #4 cz. 2) — rekord niesie numer czesci z etapu zbierz.
@@ -234,4 +258,16 @@ test('ogrod (P15): rekord z wyniku autopilota — pola znane z typami; blad pomi
   assert.equal(rekordOgrodu(undefined), null)
   const run = rekordRunu({ harness: { status: 'completed', workflowName: 'dev-autopilot-wf', result: { status: 'OK', ogrod } }, status: { status: 'OK', powod: null }, agenci: [], bootstrap: null })
   assert.equal(run.ogrod?.bez_oceny, 3)
+})
+
+test('niestabilne_testy (punkt 8): lista plikow z wyniku autopilota, takze przy STOP-ie; bez powtorzen i smieci; brak pola = null', () => {
+  assert.deepEqual(niestabilneTesty(['src/a.test.ts', 'src/a.test.ts', '', 3, null, 'src/b.test.ts']), ['src/a.test.ts', 'src/b.test.ts'])
+  assert.deepEqual(niestabilneTesty([]), [])
+  assert.equal(niestabilneTesty(undefined), null)
+  assert.equal(niestabilneTesty('src/a.test.ts'), null)
+  const run = rekordRunu({
+    harness: { status: 'completed', workflowName: 'dev-autopilot-wf', result: { status: 'STOP', powod: 'walidacja koncowa FAIL', niestabilneTesty: ['src/a.test.ts'] } },
+    status: { status: 'STOP', powod: 'walidacja koncowa FAIL' }, agenci: [], bootstrap: null,
+  })
+  assert.deepEqual(run.niestabilne_testy, ['src/a.test.ts'])
 })

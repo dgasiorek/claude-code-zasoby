@@ -52,7 +52,9 @@ test('blok długich komend: ta sama treść w trzech workflowach, odsyła do slo
   assert.match(wzor, /„Flake infrastruktury”/)
   assert.deepEqual(znalezione(wzor, [...SLOWA_WALIDACJI, '--reporter=dot', '[vitest-worker]']), [])
   // Prawa środowiska agenta zostają w rdzeniu — nie zależą od stacku.
-  assert.match(wzor, /~180s bez zadnego outputu/)
+  assert.match(wzor, /timeout\\` 600000/)
+  assert.match(wzor, /KONIEC KOD=/)
+  assert.doesNotMatch(wzor, /180s|watchdog|POLLUJ/, 'reguła o 180 s ciszy jest nieaktualna: runtime nie liczy czekania na własną komendę')
   assert.match(wzor, /limit 600s/)
   assert.match(wzor, /run_in_background/)
 })
@@ -127,7 +129,7 @@ test('slot builderów: przy tabeli zdanie, co builder robi ze skillem Supabase w
 test('sekcje slotów, do których odsyłają workflowy, są nagłówkami ## w wariancie web', () => {
   const sekcje = {
     'walidacja.md': ['Zimny runner', 'Flake infrastruktury', 'Rozgrzewka cache', 'Runner testów i build'],
-    'fix-e2e.md': ['Ponowne odegranie scenariusza', 'Sprawdzenie poprawki wizualnej'],
+    'fix-e2e.md': ['Ponowne odegranie scenariusza', 'Sprawdzenie poprawki wizualnej', 'Przegląd szerokości po poprawce'],
     'buildery.md': ['Ścieżki warstw'],
     'plan-e2e.md': ['Linia scenariusza'],
   }
@@ -141,6 +143,6 @@ test('sekcje slotów, do których odsyłają workflowy, są nagłówkami ## w wa
   }
   const wszystkieOdeslania = [...workflowy.matchAll(/„([^”]+)”/g)].map((m) => m[1])
   const znane = Object.values(sekcje).flat()
-  const sekcjePodobne = wszystkieOdeslania.filter((n) => !znane.includes(n) && /^(Zimny|Flake|Rozgrzewka|Runner|Ponowne|Sprawdzenie|Ścieżki)/.test(n))
+  const sekcjePodobne = wszystkieOdeslania.filter((n) => !znane.includes(n) && /^(Zimny|Flake|Rozgrzewka|Runner|Ponowne|Sprawdzenie|Przegląd|Ścieżki)/.test(n))
   assert.deepEqual(sekcjePodobne, [], 'odesłanie do sekcji slotu spoza listy testu')
 })

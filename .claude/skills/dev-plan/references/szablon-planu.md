@@ -6,7 +6,7 @@ Plan ma frontmatter i sekcje poniżej. Sekcje opcjonalne pomijasz, gdy nic nie w
 
 | Sekcja | Zawartość | Kiedy |
 |---|---|---|
-| frontmatter | `title`, `type`, `status: active`, `date`, `origin`, `design_md`, `figma_spec`, `figma_screens`, `operator_prep`, `glebokosc`, `research_zewnetrzny`, `dotyka_ui` | zawsze; `design_md`…`operator_prep` jako ścieżka albo `null` / `{}`; trzy decyzje startowe zawsze wypełnione (opis niżej) |
+| frontmatter | `title`, `type`, `status: active`, `date`, `origin`, `design_md`, `figma_spec`, `figma_screens`, `operator_prep`, `glebokosc`, `research_zewnetrzny`, `dotyka_ui`, `mapa_kodu`, `rozmiar_zadania` | zawsze; `design_md`…`operator_prep` jako ścieżka albo `null` / `{}`; `mapa_kodu` ze ścieżką mapy z 1.1 (dwie mapy: ścieżka folderu `-badania/`), bez mapy pole pomijasz; trzy decyzje startowe zawsze wypełnione, `rozmiar_zadania` tylko ponad 6 faz albo 24 IU (opis niżej) |
 | `## Przegląd` | co się zmienia i dlaczego; pierwszy akapit trafia do celu zadania | zawsze |
 | `## Ujęcie problemu` | problem użytkownika lub biznesu, odwołanie do źródła | zawsze |
 | `## Śledzenie wymagań` | lista `- R1. …` | zawsze |
@@ -34,6 +34,8 @@ Trzy pola są źródłem prawdy dla decyzji z początku planowania; zdanie w ses
 | `research_zewnetrzny` | `"tak — <powód jednym zdaniem>"` albo `"nie — <powód jednym zdaniem>"` | 1.3 |
 | `dotyka_ui` | `tak` \| `nie` (klasyfikacja z kroku A; IU do buildera UI albo fullstack przy `nie` daje uwagę) | 1.6 |
 
+Plan ponad 6 faz albo ponad 24 IU dostaje czwarte pole, gdy operator świadomie zostawia jedno zadanie (3.3): `rozmiar_zadania: "jedno zadanie (<F> faz, <N> IU) — <powód>"`. Liczby są z chwili decyzji: bez pola `sprawdz` daje błąd, a gdy plan urośnie ponad nie — uwagę. Mniejszy plan pola nie ma.
+
 Plan zadania, które już ma `docs/active/<zadanie>/` (zaplanowane przed tymi polami), dostaje przy ich braku tylko uwagę w bramce gotowości i w `plan.mjs odswiez`.
 
 `## Zależności techniczne` to biblioteki, wersje i kolejność merge'ów; czynności człowieka należą do „Wymagania wstępne operatora”.
@@ -55,7 +57,7 @@ Plan zadania, które już ma `docs/active/<zadanie>/` (zaplanowane przed tymi po
 | `**Teksty (verbatim):**` | etykiety i komunikaty dosłownie | gdy IU renderuje zatwierdzone treści |
 | `**Znika z obecnej wersji:**` | `- <element obecnej wersji> (<plik:linia>) — znika \| zostaje (<ID wymagania albo decyzji>)`; `—` = nic nie znika | IU z makietami i wierszem `Modyfikuj`; builder nie przenosi tych elementów z obecnego pliku ani ze wzorca |
 | `**Wzorce do naśladowania:**` | ścieżki istniejącego kodu | |
-| `**Scenariusze testowe:**` | `- [Unit] …`, `- [E2E] \`<flow>\` … → …`, `- [Manual] …` | typ na początku każdej pozycji |
+| `**Scenariusze testowe:**` | `- [Unit] …`, `- [Własność] dla dowolnego … — …`, `- [E2E] \`<flow>\` … → …`, `- [Manual] …` | typ na początku każdej pozycji |
 | `**Weryfikacja:**` | `- <komenda w backtickach> <oczekiwany wynik>`; `- [E2E] \`e2e/<runner>.sh\` — <stan>` dla runnera niebędącego scenariuszem | |
 | `**Operator checklist:**` | `- [ ] <krok człowieka po implementacji>` | opcjonalne |
 | `**Rozmiar:**` | `zostaje w całości (<P> plików, <S> scenariuszy) — <powód>` | obowiązkowe przy IU z co najmniej 8 scenariuszami albo 12 plikami, które zostaje niepodzielona; liczby z chwili decyzji — `sprawdz` daje uwagę, gdy jednostka urośnie ponad nie |
@@ -158,6 +160,7 @@ Brak — autopilot może startować od razu.
 | Stwórz | `src/services/notatki-limity.ts` | 0 → 3 | — | nowy |
 | Stwórz | `src/services/notatki-service.ts` | 0 → 70 | — | nowy |
 | Test (unit) | `src/services/notatki-service.test.ts` | 0 → 90 | — | nowy |
+| Modyfikuj | `package.json` | 40 → 41 | — | zostaje |
 
 **Delegate to:** feature-builder-data
 
@@ -166,6 +169,7 @@ Brak — autopilot może startować od razu.
 **Podejście:**
 - Walidacja zod na granicy serwisu z limitem z rejestru stałych: `MAKS_DLUGOSC_NOTATKI = 500` w `src/services/notatki-limity.ts` (to źródło stałej).
 - Lista sortowana w zapytaniu (decyzja z „Rozwiązane podczas planowania”: po `created_at` malejąco, nie w komponencie).
+- `fast-check` jako devDependency (`pnpm add -D fast-check`) dla scenariusza [Własność]; projekt go jeszcze nie ma.
 
 **Wzorce do naśladowania:**
 - `src/services/klienci-service.ts`
@@ -173,6 +177,7 @@ Brak — autopilot może startować od razu.
 **Scenariusze testowe:**
 - [Unit] notatka o długości limitu zapisuje się, o jeden znak dłuższa zwraca błąd walidacji
 - [Unit] lista zwraca notatki klienta od najnowszej
+- [Własność] dla dowolnej treści zapis przechodzi wtedy i tylko wtedy, gdy długość po przycięciu spacji mieści się w 1…`MAKS_DLUGOSC_NOTATKI`
 
 **Weryfikacja:**
 - `pnpm vitest run src/services/notatki-service.test.ts` przechodzi

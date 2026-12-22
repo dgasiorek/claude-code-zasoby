@@ -12,6 +12,8 @@
 # Makieta obok aplikacji w iframe nie obsłuży aplikacji natywnej (D2). Do zrobienia po pilocie: zrzut z emulatora obok makiety.
 .claude/skills/makieta/
 .claude/scripts/makieta/
+# Ocena punktów wizualnych używa narzędzia przeglądarki web i skryptów makiety; w Expo punkty ocenia operator (slot dev-smoke).
+.claude/agents/oceniacz-wizualny.md
 # Budżetu paczki nie pilnuje bramka; bez size-limit.
 .claude/templates/bramki/.size-limit.json
 # Testy konfiguracji Vitest; wersję jest ma stacks/expo/__tests__/bramki.test.mjs.
@@ -22,3 +24,9 @@
 .claude/templates/smoke-autopilot/wstaw-pakiet.mjs
 # Wzorce SDK Sentry web; w Expo: resources/react-native-sentry-patterns.md.
 .claude/skills/sentry-integration/resources/react-sentry-patterns.md
+# Przegląd szerokości okna steruje narzędziem przeglądarki web; aplikacja natywna nie ma okna o zmiennej szerokości.
+.claude/scripts/e2e/szerokosci.mjs
+.claude/scripts/e2e/szerokosci-ocena.mjs
+.claude/scripts/e2e/szerokosci-pomiar.mjs
+.claude/scripts/e2e/__tests__/szerokosci.test.mjs
+.claude/scripts/e2e/__tests__/szerokosci-przegladarka.test.mjs

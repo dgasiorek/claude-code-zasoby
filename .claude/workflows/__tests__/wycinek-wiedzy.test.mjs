@@ -36,9 +36,9 @@ const zrodlaBlok = new Function(`${wytnij(zrodloReview, 'function zrodlaBlok(', 
 
 /** @type {(sciezka: string, faza: number, findingi: unknown[]) => string} */
 // eslint-disable-next-line no-new-func -- ekstrakcja funkcji z pliku workflowu tego repo, nie z inputu
-const fixPrompt = new Function('BLOK_DLUGIE_KOMENDY', `${wytnij(zrodloAutopilot, 'function blokZwinieciaDoPoprawy(', '\n}')}
+const fixPrompt = new Function('BLOK_DLUGIE_KOMENDY', 'BLOK_STEMPLA', `${wytnij(zrodloAutopilot, 'function blokZwinieciaDoPoprawy(', '\n}')}
 ${wytnij(zrodloAutopilot, 'function fixPrompt(', '\n}')}
-return fixPrompt`)('')
+return fixPrompt`)('', '')
 
 const planner = plannerPrompt('docs/active/x', 2)
 
@@ -76,7 +76,7 @@ test('fix autopilota: wycinek wiedzy po plikach z findingow — poprawka nie lam
 })
 
 test('tura poprawek /dev-pr: wycinek wiedzy po plikach z watkow do naprawy, z blizniaczymi miejscami (6a pkt 60 g2)', () => {
-  const napraw = wytnij(zrodloPr, "if (etap === 'napraw') {", '// ── Etap: merge')
+  const napraw = wytnij(zrodloPr, 'async function etapNapraw(tura, tokenZbierz, watkiZbierz, wybor) {', '// ── Etap: merge')
   assert.match(napraw, /\\`node \.claude\/scripts\/wiedza\/wiedza\.mjs wycinek --pliki <pliki z watkow DO NAPRAWY i wszystkie pliki klas z napraw-szerzej, bez :linia, po przecinku>\\`/)
   assert.ok(napraw.indexOf('wiedza.mjs wycinek') < napraw.indexOf('1. NAPRAWA'), 'reguly przed naprawa, nie po niej')
 })

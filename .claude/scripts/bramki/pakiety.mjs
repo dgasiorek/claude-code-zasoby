@@ -3,7 +3,7 @@
 // Wyniki scalone w jeden na bramke, sciezki trafien od korzenia projektu (ta sama postac, co dla projektu bez pakietow).
 
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 
 import { wykryjNarzedzia } from './narzedzia.mjs'
 
@@ -16,22 +16,28 @@ const PRIORYTET_STATUSU = ['porazka', 'blad', 'ok', 'brak', 'pominieta']
 
 /**
  * @param {string} projekt
+ * @param {string} plik wzgledem projektu
+ * @returns {string} katalog pakietu pliku (najblizszy package.json), '.' = korzen
+ */
+export function pakietPliku(projekt, plik) {
+  let katalog = dirname(plik)
+  while (katalog !== '.' && !existsSync(join(projekt, katalog, 'package.json'))) katalog = dirname(katalog)
+  return katalog
+}
+
+/**
+ * @param {string} projekt
  * @param {string[]} pliki zmienione w fazie, wzgledem projektu
  * @returns {string[]} katalogi pakietow (bez korzenia), posortowane
  */
 export function pakietyFazy(projekt, pliki) {
-  const pakiety = new Set()
-  for (const plik of pliki) {
-    let katalog = dirname(plik)
-    while (katalog !== '.' && !existsSync(join(projekt, katalog, 'package.json'))) katalog = dirname(katalog)
-    if (katalog !== '.') pakiety.add(katalog)
-  }
-  return [...pakiety].filter((k) => Object.values(wykryjNarzedzia(join(projekt, k))).some((n) => n.jest)).sort()
+  const pakiety = new Set(pliki.map((plik) => pakietPliku(projekt, plik)))
+  return [...pakiety].filter((k) => k !== '.' && Object.values(wykryjNarzedzia(join(projekt, k))).some((n) => n.jest)).sort()
 }
 
 /** @param {string} katalog @param {Trafienie[]} trafienia @returns {Trafienie[]} */
 function odKorzenia(katalog, trafienia) {
-  return trafienia.map((t) => ({ ...t, plik: t.plik !== null && katalog !== '.' ? join(katalog, t.plik) : t.plik }))
+  return trafienia.map((t) => ({ ...t, plik: t.plik !== null && katalog !== '.' ? posix.join(katalog, t.plik) : t.plik }))
 }
 
 /** @param {Trafienie[]} trafienia @returns {Trafienie[]} bez powtorzen (korzen i pakiet widza ten sam diff testow) */

@@ -29,16 +29,16 @@ function wytnij(zrodlo, kotwica, koniec) {
 const komendaCommitowFixa = new Function(`${wytnij(autopilot, 'function komendaCommitowFixa(', '\n}\n')}
   return komendaCommitowFixa`)()
 // eslint-disable-next-line no-new-func -- jw.
-const finalValidationPrompt = new Function('BLOK_DLUGIE_KOMENDY', 'komendaCommitowFixa', `${wytnij(autopilot, 'function finalValidationPrompt(', '\n}\n')}
-  return finalValidationPrompt`)('', komendaCommitowFixa)
+const finalValidationPrompt = new Function('BLOK_DLUGIE_KOMENDY', 'komendaCommitowFixa', 'BLOK_STEMPLA', `${wytnij(autopilot, 'function finalValidationPrompt(', '\n}\n')}
+  return finalValidationPrompt`)('', komendaCommitowFixa, '')
 // eslint-disable-next-line no-new-func -- jw.
-const fixPrompt = new Function('BLOK_DLUGIE_KOMENDY', 'blokZwinieciaDoPoprawy', `${wytnij(autopilot, 'function fixPrompt(', '\n}\n')}
-  return fixPrompt`)('', () => '')
+const fixPrompt = new Function('BLOK_DLUGIE_KOMENDY', 'blokZwinieciaDoPoprawy', 'BLOK_STEMPLA', `${wytnij(autopilot, 'function fixPrompt(', '\n}\n')}
+  return fixPrompt`)('', () => '', '')
 // eslint-disable-next-line no-new-func -- jw.
-const fixPoprawkaPrompt = new Function('BLOK_DLUGIE_KOMENDY', `${wytnij(autopilot, 'function zakresFixa(', '\n}\n')}
+const fixPoprawkaPrompt = new Function('BLOK_DLUGIE_KOMENDY', 'BLOK_STEMPLA', `${wytnij(autopilot, 'function zakresFixa(', '\n}\n')}
   ${wytnij(autopilot, 'function plikiPozycji(', '\n}\n')}
   ${wytnij(autopilot, 'function fixPoprawkaPrompt(', '\n}\n')}
-  return fixPoprawkaPrompt`)('')
+  return fixPoprawkaPrompt`)('', '')
 
 const ZADANIE = 'etap-2-poprawki-bezpieczenstwa'
 const TEST_STARY = "it('limit', () => expect(status).toBe(429))\n"
@@ -157,4 +157,11 @@ test('punkt 5 i 40: wynik autopilota zaczyna od smoke\'u, potem akcje operatora;
     { faza: 7, gate: 'CZYSTE', liczniki: { operator: 0 }, przebieg: { e2eStatus: 'nie odegrano (tryb interaktywny) — zaden z 2 scenariuszy nie ma PASS ani FAIL', e2eCheckboxy: 2, e2eSkip: 2 } },
   ], propozycjeBramek: [], czesci: true, zadanie: 'x' })
   assert.equal(zNieOdegrana[1], 'Akcje operatora: E2E nie odegrano — do odegrania recznie albo ponownie: faza 7 (scenariuszy: 2).')
+})
+
+// Plan krotszego odbioru, IU-5: kontrola fixa puszcza bramki na plikach fixa, a „napraw wg reguly” kazaloby zmienic pisownie trasy.
+test('tura poprawkowa: tekst celowo bez polskich znakow idzie na liste wyjatkow i do decyzji operatora, kod zostaje', () => {
+  const p = fixPoprawkaPrompt(`docs/active/${ZADANIE}`, 2, [{ zrodlo: 'bramki', plik: 'src/a.tsx:3', opis: 'polskieZnaki: polskie-znaki — x' }], ['abc1234']).replace(/\s+/g, ' ')
+  assert.match(p, /Trafienie polskieZnaki poprawiasz w tekscie\. Gdy tekst plan podaje doslownie w tej pisowni, jest nazwa wlasna albo czyta go kod, baza lub przegladarka/)
+  assert.ok(p.includes('zostawiasz go, dopisujesz dokladny tekst do listy `polskieZnakiWyjatki` w `.claude/projekt.json` i zwracasz w nienaprawione[] z prefiksem "OPERATOR: "'))
 })

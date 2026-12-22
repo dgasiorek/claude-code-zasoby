@@ -2,7 +2,7 @@
 // naprawia w runie (faza bez kodu uznana za wykonana, E2E bez flow albo policzone dwa razy, seed bez autora, Weryfikacja,
 // ktorej scribe nie uruchomi), budzet pliku z tabeli plikow i problemy zapisu, ktorych parser nie przeczytal jednoznacznie.
 
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { akcja, sprawdzBudzet } from './budzet-pliku.mjs'
@@ -63,7 +63,7 @@ const KOMENDA = new RegExp(`\`(?:(?:${[...KOMENDY_CLI, ...KOMENDY_GREP].join('|'
 function frontmatter(plan, projekt, w) {
   const fm = plan.frontmatter
   for (const pole of POLA_FRONTMATTERA) if (!(pole in fm)) w.bledy.push(`frontmatter: brak pola ${pole} (ścieżka albo null)`)
-  for (const pole of ['design_md', 'figma_spec', 'operator_prep', 'origin']) {
+  for (const pole of ['design_md', 'figma_spec', 'operator_prep', 'mapa_kodu', 'origin']) {
     if (fm[pole] && typeof fm[pole] !== 'string') w.bledy.push(`frontmatter: ${pole} — oczekiwana ścieżka albo null, jest mapa`)
   }
   if (typeof fm.figma_screens === 'string') w.bledy.push('frontmatter: figma_screens — oczekiwana mapa nazwa: ścieżka albo {}')
@@ -73,6 +73,9 @@ function frontmatter(plan, projekt, w) {
   for (const [nazwa, s] of ekranyFigmy(plan)) if (!istnieje(s)) w.bledy.push(`frontmatter: figma_screens.${nazwa} ${s} — plik nie istnieje`)
   const prep = poleTekstowe(plan, 'operator_prep')
   if (prep && !istnieje(prep)) w.bledy.push(`frontmatter: operator_prep ${prep} — checklista nie istnieje`)
+  // Pole opcjonalne: plan Lekki bez agentow badawczych i plany sprzed mapy (znalezisko 68) go nie maja.
+  const mapa = poleTekstowe(plan, 'mapa_kodu')
+  if (mapa && !istnieje(mapa)) w.bledy.push(`frontmatter: mapa_kodu ${mapa} — plik mapy kodu nie istnieje`)
   const origin = poleTekstowe(plan, 'origin')
   const zrodlo = sciezkaOrigin(origin)
   if (zrodlo && !existsSync(join(projekt, zrodlo))) w.uwagi.push(`frontmatter: origin ${origin} — plik nie istnieje (popraw origin)`)
@@ -106,6 +109,67 @@ function decyzjeStartowe(plan, jednostki, w) {
     w.uwagi.push(`frontmatter: dotyka_ui: nie, a ${uiIu.join(', ')} idą do buildera UI albo fullstack — klasyfikacja wstępna nie`
       + ' trzyma: dotyka_ui: tak i kroki B–F kontekstu designerskiego (dev-plan 1.6)')
   }
+}
+
+/**
+ * Punkt 9 listy testow (20.12.2026): plan, ktory zmienia interfejs, bez zadnej linii [E2E] — luke widac juz w planie,
+ * a nie dopiero w smoke'u. Ostrzezenie, nie blad: zadanie czysto wizualne moze swiadomie zostac przy [Unit] i [Manual].
+ * @param {Plan} plan @param {Jednostka[]} jednostki @param {boolean} maE2e
+ * @returns {string | null}
+ */
+export function uwagaBrakuE2e(plan, jednostki, maE2e) {
+  if (maE2e) return null
+  const uiIu = jednostki.filter((iu) => /^feature-builder-(?:ui|fullstack)/.test(iu.delegate)).map((iu) => iu.id)
+  const dotykaUi = /^tak$/i.test(poleTekstowe(plan, 'dotyka_ui') || '')
+  if (!dotykaUi && !uiIu.length) return null
+  const powod = [dotykaUi ? 'dotyka_ui: tak' : '', uiIu.length ? `${uiIu.join(', ')} u buildera UI albo fullstack` : ''].filter(Boolean).join(', ')
+  return `plan zmienia interfejs (${powod}), a nie ma żadnej linii [E2E] — dopisz scenariusz [E2E] głównej ścieżki użytkownika`
+    + ' albo powiedz użytkownikowi w handoffie, dlaczego wystarczą [Unit] i [Manual]'
+}
+
+// Punkt 5 listy testow (20.12.2026): obszary, w ktorych pojedyncze przyklady [Unit] przepuszczaja bledy na granicach danych.
+// Sygnal z nazwy i opisu jednostki oraz sciezek jej plikow; trafienie daje uwage, nie blad — plan moze zostac przy [Unit] z powodem.
+/** @type {Array<[string, RegExp]>} */
+const OBSZARY_WLASNOSCI = [
+  ['pieniądze', /kwot|płatno|platno|rabat|zaokrągl|zaokragl|podat|\bvat\b|walut|faktur|\bsald|prowizj|(?<![\p{L}])cen[aąyieę]?(?![\p{L}])|(?<![\p{L}])rat[aąyęo]?(?![\p{L}])/iu],
+  ['uprawnienia', /uprawnie|\brls\b|polityk|\bpolic(?:y|ies)\b|autoryzacj|(?<![\p{L}])(?:rol[aąęiy]|ról)(?![\p{L}])/iu],
+  // Migracja danych, nie schematu: nowa tabela albo kolumna nie ma czego porownywac ze stara wersja.
+  ['migracja danych', /backfill|migracj\p{L}* (?:istniejących |istniejacych )?danych|przeniesieni\p{L}* danych|konwersj\p{L}* danych/iu],
+  ['parsowanie i daty', /parsow|parser|serializ|stref[aąęy] czas|timezone/i],
+]
+
+/**
+ * Punkt 5: jednostka ze scenariuszami [Unit] w obszarze pieniedzy, uprawnien, migracji danych albo parsowania i dat,
+ * a bez scenariusza [Własność]. Jednostka bez testow kodu (sam UI z [E2E], dokumentacja) nie dostaje uwagi.
+ * @param {Jednostka[]} jednostki
+ * @returns {string[]}
+ */
+export function uwagiBrakuWlasnosci(jednostki) {
+  return jednostki.flatMap((iu) => {
+    if (iu.scenariusze.some((s) => s.typ === 'Własność') || !iu.scenariusze.some((s) => s.typ === 'Unit')) return []
+    const tekst = [iu.nazwa, iu.opis, ...iu.pliki.map((p) => p.sciezka)].join('\n')
+    const obszary = OBSZARY_WLASNOSCI.filter(([, wzor]) => wzor.test(tekst)).map(([nazwa]) => nazwa)
+    if (!obszary.length) return []
+    return [`${iu.id}: dotyka obszaru ${obszary.join(', ')}, a nie ma scenariusza [Własność] — dopisz regułę, która ma działać dla każdego`
+      + ' wejścia (np. „suma rat równa się kwocie”, przy migracji: stara i nowa wersja dają ten sam wynik), albo powiedz użytkownikowi'
+      + ' w handoffie, dlaczego wystarczą przykłady [Unit]']
+  })
+}
+
+/**
+ * Punkt 5: test [Własność] builder pisze na fast-check. Builder nie dodaje zaleznosci spoza planu, wiec przy projekcie bez fast-check
+ * w package.json jednostka z [Własność] ma wiersz package.json w polu Pliki (instalacja w Podejściu).
+ * @param {Jednostka[]} jednostki @param {string} projekt
+ * @returns {string | null}
+ */
+export function bladBrakuFastCheck(jednostki, projekt) {
+  const zWlasnoscia = jednostki.filter((iu) => iu.scenariusze.some((s) => s.typ === 'Własność'))
+  if (!zWlasnoscia.length) return null
+  const pkg = join(projekt, 'package.json')
+  if (existsSync(pkg) && /"fast-check"\s*:/.test(readFileSync(pkg, 'utf8'))) return null
+  if (zWlasnoscia.some((iu) => iu.pliki.some((p) => /(^|\/)package\.json$/.test(p.sciezka)))) return null
+  return `plan ma scenariusze [Własność] (${zWlasnoscia.map((iu) => iu.id).join(', ')}), a projekt nie ma fast-check w package.json —`
+    + ` dodaj wiersz package.json (Modyfikuj) w polu Pliki ${zWlasnoscia[0].id} i instalację fast-check jako devDependency w Podejściu`
 }
 
 /** @param {Plan} plan @param {Jednostka[]} jednostki @param {Wynik} w */
@@ -192,8 +256,12 @@ function pliki(iu, migracje, w) {
   if (iu.pliki.some((p) => /^wydziel/i.test(p.werdykt.trim())) && !iu.pliki.some((p) => akcja(p) === 'stworz')) {
     w.bledy.push(`${iu.id}: werdykt „wydziel” bez wiersza Stwórz dla nowego modułu`)
   }
-  if (iu.scenariusze.some((s) => s.typ === 'Unit') && !iu.pliki.some((p) => akcja(p).startsWith('test') || PLIK_TESTU.test(p.sciezka))) {
+  const plikTestu = iu.pliki.some((p) => akcja(p).startsWith('test') || PLIK_TESTU.test(p.sciezka))
+  if (iu.scenariusze.some((s) => s.typ === 'Unit') && !plikTestu) {
     w.bledy.push(`${iu.id}: scenariusze [Unit] bez pliku testu w polu Pliki`)
+  }
+  if (iu.scenariusze.some((s) => s.typ === 'Własność') && !plikTestu) {
+    w.bledy.push(`${iu.id}: scenariusze [Własność] bez pliku testu w polu Pliki`)
   }
   if (migracje && migracjaBezPliku(iu, migracje)) {
     w.uwagi.push(`${iu.id}: opis wspomina migrację, a pole Pliki nie ma pliku w supabase/migrations/`)
@@ -207,7 +275,7 @@ function pliki(iu, migracje, w) {
  */
 function scenariusze(iu, projekt, planu, flowy, w) {
   for (const s of iu.scenariusze) {
-    if (!s.typ) w.bledy.push(`${iu.id}: scenariusz bez typu [Unit] / [E2E] / [Manual]: „${s.tresc}”`)
+    if (!s.typ) w.bledy.push(`${iu.id}: scenariusz bez typu [Unit] / [Własność] / [E2E] / [Manual]: „${s.tresc}”`)
     if (s.typ !== 'E2E') continue
     if (!s.flow) w.bledy.push(`${iu.id}: [E2E] bez identyfikatora flow w backtickach na początku linii`)
     else if (flowy.has(s.flow)) w.bledy.push(`${iu.id}: flow \`${s.flow}\` ma już linię [E2E] w ${flowy.get(s.flow)} — jeden scenariusz = jedna linia`)
@@ -307,12 +375,67 @@ export function rozmiarIu(jednostki, opcje = {}) {
   return w
 }
 
+// Znalezisko 69 (vibersi „prawne i poprawki”): 11 faz i 40 IU w jednym zadaniu doprowadzily sesje planowania do limitu kontekstu,
+// a najwiekszy wczesniejszy plan vibersi (etap 5: 6 faz, 24 IU) zamknal sie w 417 tys. tokenow. Wieksze zadanie dzielimy na dwa;
+// jedno zostaje tylko z jawna decyzja we frontmatterze.
+const PROG_FAZ_ZADANIA = 6
+const PROG_IU_ZADANIA = 24
+// Powod zaczynajacy sie od `<` to placeholder wzoru wklejony bez uzupelnienia.
+const DECYZJA_ZADANIA = /^jedno zadanie\s*\(([^)]*)\)\s*[—–-]\s*[^\s<]/i
+
+/**
+ * Pole frontmattera `rozmiar_zadania: "jedno zadanie (<F> faz, <N> IU) — <powod>"`; liczby z chwili decyzji, w dowolnej kolejnosci.
+ * @param {string} tresc @returns {{ fazy: number, iu: number } | null} null = zapis nieczytelny (bez liczb, bez powodu, inna decyzja)
+ */
+function decyzjaZadania(tresc) {
+  const nawias = DECYZJA_ZADANIA.exec(tresc)?.[1] ?? ''
+  const fazy = /(\d+)\s*faz/i.exec(nawias)
+  const iu = /(\d+)\s*IU\b/i.exec(nawias)
+  return fazy && iu ? { fazy: Number(fazy[1]), iu: Number(iu[1]) } : null
+}
+
+/**
+ * @param {{ fazy: number, iu: number, decyzja: string | null }} zadanie liczba faz i IU planu, pole `rozmiar_zadania` frontmattera
+ * @param {{ zadanieWToku?: boolean }} [opcje] zadanieWToku: plan zadania, ktore juz istnieje — zawsze uwaga, bo blad zatrzymalby
+ *   kazda zmiane planu po STOP-ie (odswiez) i bramke gotowosci
+ * @returns {Wynik} blad na zadanie powyzej PROG_FAZ_ZADANIA faz albo PROG_IU_ZADANIA jednostek bez decyzji (albo z nieczytelnym
+ *   polem); uwaga na zadanie ponad progiem z decyzja, na przyrost ponad liczby z decyzji i na zbedne pole pod progiem
+ */
+export function rozmiarZadania({ fazy, iu, decyzja }, opcje = {}) {
+  /** @type {Wynik} */
+  const w = { bledy: [], uwagi: [] }
+  const bezDecyzji = opcje.zadanieWToku ? w.uwagi : w.bledy
+  const ponad = fazy > PROG_FAZ_ZADANIA || iu > PROG_IU_ZADANIA
+  const opis = `zadanie: fazy ${fazy}, IU ${iu} (próg: ${PROG_FAZ_ZADANIA} faz i ${PROG_IU_ZADANIA} IU)`
+  const wzor = `rozmiar_zadania: "jedno zadanie (${fazy} faz, ${iu} IU) — <powód>"`
+  const zapis = decyzja ? decyzjaZadania(decyzja) : null
+  if (decyzja && !zapis && !ponad) {
+    w.uwagi.push(`frontmatter: rozmiar_zadania „${decyzja.slice(0, 80)}” — plan mieści się w progu (${PROG_FAZ_ZADANIA} faz i ${PROG_IU_ZADANIA} IU), usuń pole (dev-plan 3.3)`)
+    return w
+  }
+  if (decyzja && !zapis) {
+    bezDecyzji.push(`frontmatter: rozmiar_zadania „${decyzja.slice(0, 80)}” — zapis ${wzor} (liczby z chwili decyzji i powód; dev-plan 3.3)`)
+    return w
+  }
+  if (ponad && !zapis) {
+    bezDecyzji.push(`${opis} bez decyzji o rozmiarze — podziel je na dwa zadania na granicy fazy, po której aplikacja działa,`
+      + ` albo zapisz we frontmatterze ${wzor} (dev-plan 3.3)`)
+    return w
+  }
+  if (ponad) w.uwagi.push(`${opis}, decyzja „jedno zadanie” — przegląd spójności robi osobna sesja, nie ta, która pisała plan (dev-plan 6.2b)`)
+  if (zapis && (zapis.fazy < fazy || zapis.iu < iu)) {
+    w.uwagi.push(`zadanie urosło od decyzji o rozmiarze (fazy ${zapis.fazy} → ${fazy}, IU ${zapis.iu} → ${iu}) — oceń podział od nowa`
+      + ' i zaktualizuj liczby w polu rozmiar_zadania (dev-plan 3.3)')
+  }
+  return w
+}
+
 /**
  * @param {Plan} plan sparsowany plan techniczny
  * @param {string} projekt katalog projektu (sciezki planu sa wzgledne wobec niego)
  * @param {{ wzgledemRepo?: boolean, zadanieWToku?: boolean }} [opcje] wzgledemRepo=false: bez regul budzetu i importerow wobec
  *   stanu repo (bramka po fazie 1); zadanieWToku: plan zadania, ktore juz ma docs/active/ (bramka gotowosci, odswiez) — brak
- *   decyzji startowych i decyzji o rozmiarze IU to uwagi, nie bledy (zadania zaplanowane przed tymi regulami)
+ *   decyzji startowych i decyzji o rozmiarze IU albo zadania to uwagi, nie bledy (zadania zaplanowane przed tymi regulami)
  * @returns {Wynik}
  */
 export function sprawdzPlan(plan, projekt, opcje = {}) {
@@ -342,9 +465,11 @@ export function sprawdzPlan(plan, projekt, opcje = {}) {
   sprawdzBudzet(jednostki, projekt, w, opcje.wzgledemRepo !== false)
   if (opcje.wzgledemRepo !== false) w.uwagi.push(...uwagiImporterow(jednostki, projekt))
   w.uwagi.push(...uwagiRozmiaruFaz(plan.fazy))
-  const rozmiar = rozmiarIu(jednostki, opcje)
-  w.bledy.push(...rozmiar.bledy)
-  w.uwagi.push(...rozmiar.uwagi)
+  const zadanie = { fazy: plan.fazy.length, iu: jednostki.length, decyzja: poleTekstowe(plan, 'rozmiar_zadania') }
+  for (const rozmiar of [rozmiarIu(jednostki, opcje), rozmiarZadania(zadanie, opcje)]) {
+    w.bledy.push(...rozmiar.bledy)
+    w.uwagi.push(...rozmiar.uwagi)
+  }
   w.uwagi.push(...uwagiRejestru(plan, jednostki))
   const makiety = sprawdzMakiety(plan, jednostki, projekt)
   w.bledy.push(...makiety.bledy)
@@ -353,7 +478,12 @@ export function sprawdzPlan(plan, projekt, opcje = {}) {
   w.bledy.push(...czesci.bledy)
   w.uwagi.push(...czesci.uwagi)
   const e2e = jednostki.some((iu) => iu.scenariusze.some((s) => s.typ === 'E2E'))
-  if (e2e && !existsSync(join(projekt, '.env.e2e')) && !poleTekstowe(plan, 'operator_prep')) {
+  const brakE2e = uwagaBrakuE2e(plan, jednostki, e2e)
+  if (brakE2e) w.uwagi.push(brakE2e)
+  w.uwagi.push(...uwagiBrakuWlasnosci(jednostki))
+  const fastCheck = bladBrakuFastCheck(jednostki, projekt)
+  if (fastCheck) w.bledy.push(fastCheck)
+  if (e2e &&!existsSync(join(projekt, '.env.e2e')) && !poleTekstowe(plan, 'operator_prep')) {
     w.bledy.push('plan ma scenariusze [E2E], a projekt nie ma .env.e2e — pozycja setupu w checkliście przygotowania (operator_prep) albo [E2E] → [Manual]')
   }
   return w

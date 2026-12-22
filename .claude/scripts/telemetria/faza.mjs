@@ -1,5 +1,6 @@
 // Rekordy `faza` telemetrii (d5-telemetria-rekord.txt §2, §7, §11): raport fazy z wyniku runu + agregacja agentow.
 
+import { budowanieFazy } from './miary.mjs'
 import { sekundyAgentow, sumaKosztu } from './run.mjs'
 
 /** @typedef {import('./git.mjs').ZmianyCommitow} ZmianyCommitow */
@@ -8,7 +9,8 @@ import { sekundyAgentow, sumaKosztu } from './run.mjs'
 /**
  * Minimum rekordu agenta, ktore czyta agregacja fazy.
  * @typedef {import('./run.mjs').KosztAgenta & { id: string, rola: string | null, faza: number | null,
- *   klasa_roli: string | null, findingi: { p1: number, p2: number, p3: number } | null, grupa?: string | null }} AgentFazy
+ *   klasa_roli: string | null, findingi: { p1: number, p2: number, p3: number } | null, grupa?: string | null,
+ *   start?: string | null, koniec?: string | null }} AgentFazy
  */
 
 // Skrot `e2eSync` (przeniesiony z dev-autopilot-wf.js, audyt 2026-09-06 N6): pelny raport agenta db-sync
@@ -158,7 +160,9 @@ function fixFazy(raport, agenci, journal, zmianyFixa) {
     pliki: zmiany.ok ? zmiany.pliki : null,
     pliki_blad: zmiany.ok ? null : zmiany.powod,
     linie_diff: zmiany.ok ? zmiany.linie : null,
-    p1_z_testem: testy ? testy.filter((t) => t.czerwonyPrzedPoprawka === true).length : null,
+    // Punkt 4: K-6 obejmuje tez P2 osi poprawnosci i bezpieczenstwa; wpis bez wagi (runy sprzed punktu 4) to P1.
+    p1_z_testem: testy ? testy.filter((t) => t.waga !== 'P2' && t.czerwonyPrzedPoprawka === true).length : null,
+    p2_z_testem: testy ? testy.filter((t) => t.waga === 'P2' && t.czerwonyPrzedPoprawka === true).length : null,
   }
 }
 
@@ -191,8 +195,30 @@ function sceptykFazy(przebieg) {
   }
 }
 
+/**
+ * Skutecznosc osi review w fazie (punkt 6 listy testow): bilans sceptyka per os z przebiegu review i naprawione per os
+ * z wyniku fixa. Os bez danych w jednym zrodle ma tam null; faza sprzed punktu 6 (oba zrodla puste) = null.
+ * @param {Record<string, unknown>} przebieg
+ * @param {Record<string, unknown>} raport
+ */
+function osieFazy(przebieg, raport) {
+  const verify = obiekt(przebieg.osie)
+  const naprawa = obiekt(obiekt(raport.fix).perOs)
+  const nazwy = [...new Set([...Object.keys(verify), ...Object.keys(naprawa)])].sort()
+  if (!nazwy.length) return null
+  return Object.fromEntries(nazwy.map((os) => {
+    const v = obiekt(verify[os])
+    const n = obiekt(naprawa[os])
+    return [os, {
+      zgloszone: liczbaLubNull(v.zgloszone), obronione: liczbaLubNull(v.obronione), obalone: liczbaLubNull(v.obalone),
+      obnizone: liczbaLubNull(v.obnizone), bez_glosow: liczbaLubNull(v.bezGlosow), bez_sceptyka: liczbaLubNull(v.bezSceptyka),
+      do_naprawy: liczbaLubNull(n.doNaprawy), naprawione: liczbaLubNull(n.naprawione),
+    }]
+  }))
+}
+
 // Bramki domkniecia (P6): nazwy jak w kolejce .claude/scripts/bramki/bramki.mjs i w EXECUTE_RESULT dev-docs-execute-wf.
-const NAZWY_BRAMEK = ['typecheck', 'eslint', 'testyTypow', 'knip', 'sizeLimit', 'stack', 'migracje', 'migracjeSuma', 'testyUsuniete', 'stryker']
+const NAZWY_BRAMEK = ['typecheck', 'eslint', 'polskieZnaki', 'testyTypow', 'knip', 'sizeLimit', 'stack', 'migracje', 'migracjeSuma', 'testyUsuniete', 'akceptacja', 'stryker']
 
 /**
  * Bramki i testy usuniete z wyniku ostatniego domkniecia fazy (EXECUTE_RESULT): per bramka {status, sekundy, trafienia,
@@ -283,9 +309,12 @@ export function rekordyFaz(we) {
       review_rundy: rundyReview(agenci),
       bramki: domkniecie.bramki,
       sceptyk: sceptykFazy(przebieg),
+      osie: osieFazy(przebieg, raport),
       wiedza: wiedzaFazy(dossier),
       dossier_zn: liczbaLubNull(dossier.ctxZnaki),
       testy_usuniete: domkniecie.testyUsuniete,
+      // Miary zmian z listy wdrozen 2026-12-21 (miary.mjs): fale budowania, testy i uwagi builderow.
+      budowanie: budowanieFazy(agenci, we.journal),
     }
   })
 }

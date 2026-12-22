@@ -1,6 +1,7 @@
 // Plan techniczny z dev-plan (PLAN-POPRAWY P13): frontmatter, fazy i Implementation Units z polami, ktore generator
 // przepisuje do docs/active/, a walidacja sprawdza. Linie w blokach ``` nie sa naglowkami ani polami.
 
+import { bezCr } from '../system/platforma.mjs'
 import { bezPlaceholdera, jednostka, pole } from './pola-iu.mjs'
 import { sekcjaCzesci } from './czesci-pr.mjs'
 import { rejestrStalych } from './rejestr-stalych.mjs'
@@ -25,9 +26,11 @@ export const PLOT = /^\s*(?:```|~~~)/
 
 /** @param {string | undefined} v @returns {string | null} */
 function skalar(v) {
+  // Wartosc w cudzyslowie moze miec ` #` w tresci („zob. PR #12”); komentarz zaczyna sie dopiero za cudzyslowem.
+  const cytat = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec((v ?? '').trim())
+  if (cytat) return cytat[2] ?? ''
   const t = (v ?? '').replace(/\s+#.*$/, '').trim()
-  if (!t || t === 'null' || t === '~' || t === '{}') return null
-  return /^(["']).*\1$/.test(t) ? t.slice(1, -1) : t
+  return !t || t === 'null' || t === '~' || t === '{}' ? null : t
 }
 
 /**
@@ -102,7 +105,7 @@ function wymagania(md) {
  * @returns {Plan}
  */
 export function parsujPlan(md) {
-  const wszystkie = md.split('\n')
+  const wszystkie = bezCr(md).split('\n')
   const { pola, koniec } = frontmatter(wszystkie)
   /** @type {Faza[]} */
   const fazy = []

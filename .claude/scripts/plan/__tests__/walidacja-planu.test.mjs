@@ -13,8 +13,9 @@ import assert from 'node:assert/strict'
 
 import { parsujPlan } from '../plan-techniczny.mjs'
 import { liczLinieKodu } from '../budzet-pliku.mjs'
-import { KOMENDY_CLI, PROG_ESLINT, rozmiarIu, sprawdzPlan, uwagiRozmiaruFaz } from '../walidacja-planu.mjs'
+import { KOMENDY_CLI, PROG_ESLINT, bladBrakuFastCheck, rozmiarIu, rozmiarZadania, sprawdzPlan, uwagaBrakuE2e, uwagiBrakuWlasnosci, uwagiRozmiaruFaz } from '../walidacja-planu.mjs'
 import { zadanieZPlanu } from '../zadanie.mjs'
+import { dopiszFazy, zRozmiaremZadania } from './fixtures/duzy-plan.mjs'
 import { PROFIL } from '../../stack/profil.mjs'
 
 // Katalogi seedow i runnerow E2E z profilu stacku (IU-1.7); fixture niesie sciezki web (e2e/seeds/) — test przechodzi na kazdym
@@ -150,7 +151,7 @@ test('Delegate to: brak albo agent spoza builderow jest odrzucony', () => {
 
 test('scenariusze: bez typu, [E2E] bez identyfikatora flow, nieznany seed, ten sam flow dwa razy', () => {
   assert.deepEqual(sprawdz(zmien('- [Unit] hook dla szkicu zwraca brak oferty', '- hook dla szkicu zwraca brak oferty')).bledy,
-    ['IU-3: scenariusz bez typu [Unit] / [E2E] / [Manual]: „hook dla szkicu zwraca brak oferty”'])
+    ['IU-3: scenariusz bez typu [Unit] / [Własność] / [E2E] / [Manual]: „hook dla szkicu zwraca brak oferty”'])
   assert.deepEqual(sprawdz(zmien('- [E2E] `oferta-publiczna` (seed', '- [E2E] oferta publiczna (seed')).bledy,
     ['IU-3: [E2E] bez identyfikatora flow w backtickach na początku linii'])
   assert.deepEqual(sprawdz(zmien(`\`oferta-publiczna\` (seed: ${SEEDY}/publikacja-oferty-seed.sql)`, `\`oferta-publiczna\` (seed: ${SEEDY}/brak-seed.sql)`)).bledy,
@@ -189,6 +190,15 @@ test('frontmatter: brak pol kontekstu designerskiego i nieistniejacy SPEC sa odr
     ['frontmatter: brak pola operator_prep (ścieżka albo null)'])
   assert.deepEqual(sprawdz(zmien('figma_spec: ./docs/plans/publikacja-ofert-figma/SPEC.md', 'figma_spec: ./docs/plans/brak/SPEC.md')).bledy,
     ['frontmatter: figma_spec ./docs/plans/brak/SPEC.md — plik nie istnieje'])
+})
+
+test('frontmatter: mapa_kodu jest opcjonalna, a podana sciezka musi istniec', () => {
+  const pole = 'operator_prep: ./docs/operator/publikacja-ofert-przygotowanie.md'
+  assert.deepEqual(sprawdz(zmien(pole, `${pole}\nmapa_kodu: ./docs/plans/publikacja-ofert-figma/SPEC.md`)).bledy, [])
+  // Dwie mapy (dwoch agentow przy szkicu ponad 6 faz): pole wskazuje folder.
+  assert.deepEqual(sprawdz(zmien(pole, `${pole}\nmapa_kodu: ./docs/plans/publikacja-ofert-figma/`)).bledy, [])
+  assert.deepEqual(sprawdz(zmien(pole, `${pole}\nmapa_kodu: ./docs/plans/brak-badania/mapa-kodu.md`)).bledy,
+    ['frontmatter: mapa_kodu ./docs/plans/brak-badania/mapa-kodu.md — plik mapy kodu nie istnieje'])
 })
 
 test('plan z [E2E] bez .env.e2e i bez checklisty przygotowania jest odrzucony', () => {
@@ -625,6 +635,64 @@ test('sprawdzPlan: IU z 8 scenariuszami bez pola Rozmiar to blad (wpiecie), z po
   }
 })
 
+// Znalezisko 69 (vibersi „prawne i poprawki”): 11 faz i 40 IU w jednym zadaniu zapelnily kontekst sesji planowania, a `sprawdz`
+// nie liczyl faz ani jednostek calego planu.
+test('rozmiar zadania: powyzej 6 faz albo 24 IU bez decyzji = blad ze wzorem pola; 6 faz i 24 IU — nic', () => {
+  assert.deepEqual(rozmiarZadania({ fazy: 6, iu: 24, decyzja: null }), { bledy: [], uwagi: [] })
+  for (const [fazy, iu] of [[7, 8], [6, 25], [11, 40]]) {
+    const w = rozmiarZadania({ fazy, iu, decyzja: null })
+    assert.equal(w.bledy.length, 1, `${fazy}/${iu}`)
+    assert.deepEqual(w.uwagi, [])
+    assert.ok(w.bledy[0]?.startsWith(`zadanie: fazy ${fazy}, IU ${iu} (próg: 6 faz i 24 IU) bez decyzji o rozmiarze`), w.bledy[0])
+    assert.ok(w.bledy[0]?.includes(`rozmiar_zadania: "jedno zadanie (${fazy} faz, ${iu} IU) — <powód>"`), w.bledy[0])
+  }
+})
+
+test('rozmiar zadania: decyzja we frontmatterze = uwaga; przyrost ponad jej liczby = druga uwaga; zapis nieczytelny = blad', () => {
+  const zDecyzja = rozmiarZadania({ fazy: 7, iu: 26, decyzja: 'jedno zadanie (7 faz, 26 IU) — wspólna migracja' })
+  assert.deepEqual(zDecyzja.bledy, [])
+  assert.equal(zDecyzja.uwagi.length, 1)
+  assert.match(zDecyzja.uwagi[0] ?? '', /^zadanie: fazy 7, IU 26 .*decyzja „jedno zadanie”/)
+  const uroslo = rozmiarZadania({ fazy: 7, iu: 28, decyzja: 'jedno zadanie (26 IU, 7 faz) — wspólna migracja' })
+  assert.deepEqual(uroslo.bledy, [])
+  assert.match(uroslo.uwagi[1] ?? '', /^zadanie urosło od decyzji o rozmiarze \(fazy 7 → 7, IU 26 → 28\)/)
+  for (const decyzja of ['jedno zadanie', 'jedno zadanie — spójne', 'jedno zadanie (7 faz, 26 IU)', 'jedno zadanie (7 faz) — x', 'dwa zadania (7 faz, 26 IU) — x', 'jedno zadanie (7 faz, 26 IU) — <powód>']) {
+    const w = rozmiarZadania({ fazy: 7, iu: 26, decyzja })
+    assert.equal(w.bledy.length, 1, decyzja)
+    assert.match(w.bledy[0] ?? '', /^frontmatter: rozmiar_zadania „/, decyzja)
+  }
+})
+
+test('rozmiar zadania: pole pod progiem — nieczytelne to uwaga „usuń pole”, poprawne bez uwag', () => {
+  const zbedne = rozmiarZadania({ fazy: 5, iu: 18, decyzja: 'podział na dwa zadania — druga część w szkicu' })
+  assert.deepEqual(zbedne.bledy, [])
+  assert.match(zbedne.uwagi.join('\n'), /^frontmatter: rozmiar_zadania .*mieści się w progu .*usuń pole/)
+  assert.deepEqual(rozmiarZadania({ fazy: 5, iu: 18, decyzja: 'jedno zadanie (7 faz, 26 IU) — x' }), { bledy: [], uwagi: [] })
+})
+
+test('rozmiar zadania: zadanie w toku — brak decyzji i zapis nieczytelny to uwagi, nigdy bledy', () => {
+  for (const decyzja of [null, 'jedno zadanie']) {
+    const w = rozmiarZadania({ fazy: 11, iu: 40, decyzja }, { zadanieWToku: true })
+    assert.deepEqual(w.bledy, [])
+    assert.equal(w.uwagi.length, 1)
+  }
+})
+
+test('sprawdzPlan: 7 faz albo 25 IU w 6 fazach to blad (wpiecie), z polem rozmiar_zadania uwaga; 6 faz z 24 IU — czysto', () => {
+  const oZadaniu = (/** @type {string[]} */ lista) => lista.filter((l) => /^zadanie|rozmiar_zadania/.test(l))
+  const siedemFaz = dopiszFazy(FIXTURE, [1, 1, 1, 1, 1])
+  const bez = sprawdz(siedemFaz)
+  assert.equal(bez.bledy.length, 1, bez.bledy.join('\n'))
+  assert.match(bez.bledy[0] ?? '', /^zadanie: fazy 7, IU 8 /)
+  const zPolem = sprawdz(zRozmiaremZadania(siedemFaz, 'jedno zadanie (7 faz, 8 IU) — jedna migracja'))
+  assert.deepEqual(zPolem.bledy, [])
+  assert.equal(oZadaniu(zPolem.uwagi).length, 1)
+  const szescFaz = sprawdz(dopiszFazy(FIXTURE, [5, 5, 6, 5]))
+  assert.deepEqual(szescFaz.bledy, [])
+  assert.deepEqual(oZadaniu(szescFaz.uwagi), [])
+  assert.match(sprawdz(dopiszFazy(FIXTURE, [5, 5, 6, 6])).bledy.join('\n'), /^zadanie: fazy 6, IU 25 /)
+})
+
 test('parser: pole Rozmiar w jednostce — tresc, liczby w dowolnej kolejnosci i powod; brak pola = null', () => {
   const md = zmien('**Delegate to:** feature-builder-data', '**Rozmiar:** zostaje w całości (8 scenariuszy, 13 plików) — migracja i serwis jednym commitem\n\n**Delegate to:** feature-builder-data')
   const iu = parsujPlan(md).fazy[0]?.iu[0]
@@ -662,4 +730,72 @@ test('decyzje startowe: dotyka_ui: nie przy IU do buildera UI = uwaga; zadanie w
   } finally {
     rmSync(korzen, { recursive: true, force: true })
   }
+})
+
+test('punkt 9: plan zmieniajacy interfejs bez linii [E2E] = uwaga (nie blad); z [E2E] albo bez UI — bez uwagi', () => {
+  const plan = parsujPlan(FIXTURE)
+  const jednostki = [...plan.bezFazy, ...plan.fazy.flatMap((f) => f.iu)]
+  const uwaga = uwagaBrakuE2e(plan, jednostki, false)
+  assert.match(uwaga ?? '', /^plan zmienia interfejs \(dotyka_ui: tak, IU-2, IU-3 u buildera UI albo fullstack\), a nie ma żadnej linii \[E2E\]/)
+  assert.equal(uwagaBrakuE2e(plan, jednostki, true), null, 'plan ze scenariuszem [E2E]')
+  const nie = parsujPlan(zmien('dotyka_ui: tak', 'dotyka_ui: nie'))
+  const tylkoDane = jednostki.filter((iu) => iu.delegate === 'feature-builder-data')
+  assert.equal(uwagaBrakuE2e(nie, tylkoDane, false), null, 'dotyka_ui: nie i same IU danych')
+  assert.match(uwagaBrakuE2e(nie, jednostki, false) ?? '', /\(IU-2, IU-3 u buildera UI albo fullstack\)/, 'sam builder UI wystarcza')
+  assert.match(uwagaBrakuE2e(plan, tylkoDane, false) ?? '', /\(dotyka_ui: tak\)/, 'samo dotyka_ui: tak wystarcza')
+  assert.ok(!sprawdz(FIXTURE).uwagi.some((u) => u.startsWith('plan zmienia interfejs')), 'fixture ma [E2E] — bez uwagi w sprawdzPlan')
+})
+
+/**
+ * Jednostka do testow punktu 5 (tylko pola, ktore czytaja uwagiBrakuWlasnosci i bladBrakuFastCheck).
+ * @param {string} id @param {string} opis @param {string[]} typy @param {string[]} [sciezki]
+ * @returns {import('../pola-iu.mjs').Jednostka}
+ */
+const jednostka = (id, opis, typy, sciezki = ['src/a.ts', 'src/a.test.ts']) => /** @type {import('../pola-iu.mjs').Jednostka} */ (/** @type {unknown} */ ({
+  id, nazwa: id, opis,
+  pliki: sciezki.map((sciezka) => ({ akcja: 'Stwórz', sciezka, dzis: 0, po: 10, wymiary: '—', werdykt: 'nowy' })),
+  scenariusze: typy.map((typ) => ({ typ, tresc: 'x', flow: null, seed: null })),
+}))
+
+test('punkt 5: IU z pieniedzmi, uprawnieniami, migracja danych albo parsowaniem bez [Własność] = uwaga; z [Własność] albo bez testow kodu — bez uwagi', () => {
+  const uwagi = uwagiBrakuWlasnosci([
+    jednostka('IU-1', 'Kwota raty liczona z zaokrągleniem do grosza', ['Unit']),
+    jednostka('IU-2', 'Polityka RLS: członek zespołu widzi notatki', ['Unit']),
+    jednostka('IU-3', 'Backfill kolumny status dla istniejących wierszy', ['Unit']),
+    jednostka('IU-4', 'Parser daty z CSV w strefie czasowej klienta', ['Unit']),
+    jednostka('IU-5', 'Kwota raty', ['Unit', 'Własność']),
+    jednostka('IU-6', 'Przycisk „Zapłać” na karcie', ['E2E']),
+    jednostka('IU-7', 'Nowa tabela notatek (migracja schematu) i lista od najnowszej', ['Unit']),
+    jednostka('IU-8', 'Operacja na danych w generatorze raportu', ['Unit']),
+  ])
+  assert.deepEqual(uwagi.map((u) => u.slice(0, u.indexOf(', a nie ma'))), [
+    'IU-1: dotyka obszaru pieniądze',
+    'IU-2: dotyka obszaru uprawnienia',
+    'IU-3: dotyka obszaru migracja danych',
+    'IU-4: dotyka obszaru parsowanie i daty',
+  ])
+  assert.match(uwagi[0], /albo powiedz użytkownikowi w handoffie, dlaczego wystarczą przykłady \[Unit\]$/)
+})
+
+test('punkt 5: [Własność] bez fast-check w projekcie i bez package.json w polu Pliki = blad; zaleznosc w repo albo wiersz package.json — bez bledu', () => {
+  const korzen = mkdtempSync(join(tmpdir(), 'wlasnosc-'))
+  try {
+    const iu = jednostka('IU-2', 'Kwota raty', ['Unit', 'Własność'])
+    assert.equal(bladBrakuFastCheck([jednostka('IU-1', 'x', ['Unit'])], korzen), null, 'plan bez [Własność]')
+    assert.match(bladBrakuFastCheck([iu], korzen) ?? '', /^plan ma scenariusze \[Własność\] \(IU-2\), a projekt nie ma fast-check w package\.json — dodaj wiersz package\.json \(Modyfikuj\) w polu Pliki IU-2/)
+    assert.equal(bladBrakuFastCheck([jednostka('IU-2', 'x', ['Własność'], ['package.json', 'src/a.test.ts'])], korzen), null)
+    writeFileSync(join(korzen, 'package.json'), '{ "devDependencies": { "fast-check": "4.3.0" } }\n')
+    assert.equal(bladBrakuFastCheck([iu], korzen), null)
+  } finally {
+    rmSync(korzen, { recursive: true, force: true })
+  }
+})
+
+test('punkt 5: [Własność] wymaga pliku testu jak [Unit] i trafia do checkboxow Test zadania', () => {
+  const plan = zmien('- [Unit] publikacja szkicu zwraca ofertę ze statusem `opublikowana`',
+    '- [Własność] dla dowolnej oferty publikacja zmienia tylko status\n- [Unit] publikacja szkicu zwraca ofertę ze statusem `opublikowana`')
+  const iu = parsujPlan(plan).fazy.flatMap((f) => f.iu).find((j) => j.id === 'IU-1')
+  assert.deepEqual(iu?.scenariusze.map((s) => s.typ), ['Własność', 'Unit', 'Unit'])
+  const bezTestu = sprawdz(zmien('| Test (unit) | `src/services/oferty-service.test.ts` | 0 → 80 | — | nowy |\n', '', plan))
+  assert.ok(bezTestu.bledy.includes('IU-1: scenariusze [Własność] bez pliku testu w polu Pliki'), bezTestu.bledy.join('\n'))
 })
