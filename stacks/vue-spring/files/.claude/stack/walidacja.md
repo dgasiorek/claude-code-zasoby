@@ -1,8 +1,8 @@
 # Walidacja — stack vue-spring (Vitest + Vite, Maven)
 
 Slot stackowy (rejestr: `stacks/sloty.json` w repo szablonu). Rdzeń odsyła tu po wszystko, co w walidacji zależy od
-runnera testów i narzędzia builda. Prawa środowiska agenta (watchdog 180 s ciszy, limit 600 s foreground Bash, praca
-w tle z pollingiem) są w rdzeniu i obowiązują niezależnie od tego pliku. Plik nakłada `tools/apply-stack.sh --stack vue-spring`.
+runnera testów i narzędzia builda. Prawa środowiska agenta (limit 600 s jednego wywołania Bash, praca w tle
+powyżej 10 minut) są w rdzeniu i obowiązują niezależnie od tego pliku. Plik nakłada `tools/apply-stack.sh --stack vue-spring`.
 
 ## Runner testów i build
 
@@ -22,15 +22,14 @@ Komendy bierzesz z `package.json` i `pom.xml` modułu, którego dotyczy jednostk
 - Zimny vitest po inwalidacji cache (Vite optimizeDeps / zmiana zależności lub configu) potrafi MILCZEĆ przez fazę
   transform/prebundle PRZED pierwszym outputem reportera — cisza to nie zwis; żaden reporter nie pomaga.
 - Pierwszy `mvn` w module po zmianie `pom.xml` (albo na świeżym `~/.m2`) pobiera zależności z Nexusa i potrafi milczeć
-  przy `-q`; uruchamiasz go bez `-q` albo w tle z pollingiem.
-- Komendy mogące trwać >100 s: vitest po zmianie zależności/configu, pełny suite frontu, `mvn clean verify`
-  (Testcontainers startuje kontenery), build frontu.
+  przy `-q`; uruchamiasz go bez `-q` i w tle, bo może przekroczyć 10 minut.
+- Może przekroczyć 10 minut, więc idzie w tło: pełny suite frontu po zmianie zależności/configu i `mvn clean verify`
+  modułu z testami na Testcontainers. Reszta (test pliku, test klasy, ciepły suite, build frontu) biegnie na pierwszym planie.
 - Po zmianie `package.json` / lockfile / `vite.config` / `vitest.config` przez kogokolwiek w tym runie: pierwszy vitest
-  traktuj jako ZIMNY (pełna procedura tła).
-- Vitest uruchamiaj z `--reporter=dot`: strumieniowany stdout W TRAKCIE foreground Bash resetuje watchdog, więc chroni
-  WARM suite'y w oknie 180–600 s. NIE chroni: zimnego cache (transform milczy do końca) ani komend >600 s.
-- Jednostka dodająca nową zależność (biblioteka npm, config vite/vitest, zależność Mavena) → strategia serial: równoległe
-  zimne runnery po inwalidacji cache duplikują pracę i ryzykują watchdog-kill.
+  traktuj jako ZIMNY.
+- Vitest uruchamiaj z `--reporter=dot`: krótkie wyjście, a w logu z tła widać postęp.
+- Jednostka dodająca nową zależność (biblioteka npm, config vite/vitest, zależność Mavena) → sama w swojej fali budowania:
+  równoległe zimne runnery po inwalidacji cache duplikują pracę i ryzykują limit czasu komendy.
 
 ## Flake infrastruktury
 

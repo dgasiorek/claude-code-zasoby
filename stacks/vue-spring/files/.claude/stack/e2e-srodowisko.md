@@ -14,7 +14,9 @@ ma środowiska e2e dla tego stacku, scenariusze idą ścieżką z `.claude/stack
 
 - Dwa procesy: backend Spring Boot z profilem e2e (`mvn -f <moduł>/ spring-boot:run -Dspring-boot.run.profiles=e2e`)
   i Vite w trybie `--mode e2e` z proxy `/api` na backend. `E2E_START` uruchamia oba (wzór w
-  `.claude/templates/e2e-env/README.md`, sekcja „Aplikacja z osobnym serwerem API”).
+  `.claude/templates/e2e-env/README.md`, sekcja „Aplikacja z osobnym serwerem API”). Flagi Vite w pnpm podajesz bez `--`
+  (`pnpm run dev --mode e2e --port <port> --strictPort`), w npm z `--` przed flagami: pnpm przekazuje `--` do skryptu,
+  a Vite ignoruje argumenty po nim i wstaje na 5173.
 - Adres: `E2E_URL`, domyślnie `http://localhost:5174` — obok domyślnego 5173 dev servera Vite.
 - Baza e2e: osobna baza Postgres (Testcontainers albo kontener lokalny), nigdy baza dev; schemat zakłada Flyway przy
   starcie backendu z profilem e2e.

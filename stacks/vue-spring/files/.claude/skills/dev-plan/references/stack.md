@@ -10,7 +10,8 @@ nakłada `tools/apply-stack.sh --stack vue-spring`.
   albo Consul — nigdy w repo.
 - Assety i treści: favicon, ikony, ilustracje stanów pustych; IU z assetami pracują w `public/` i `src/assets/`.
 - Środowisko E2E: ten stack nie ma środowiska e2e rdzenia (`.claude/stack/e2e-srodowisko.md`, sekcja „Stan na tym
-  stacku”); scenariusze `[E2E]` → pytanie o opt-out do `[Manual]` z rekomendacją.
+  stacku”); scenariusze `[E2E]` → pytanie o opt-out do `[Manual]` z rekomendacją. Uwagę `plan.mjs sprawdz` o planie
+  z interfejsem bez linii `[E2E]` pokazujesz wtedy w handoffie z tym powodem.
 - Dostęp do Nexusa (`~/.m2/settings.xml`) i Dockera (Testcontainers) na maszynie autopilota — bez nich `mvn verify` pada
   na środowisku, nie na kodzie.
 
